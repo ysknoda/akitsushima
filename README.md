@@ -174,6 +174,16 @@
 > the dynamics and every returned number are unchanged.  Older checkpoints
 > continue with the new labels after a comment line.
 >
+> 0.4.0a5 (ADR-0054): `mdspec` takes over nozuchi's planned 0.3.0a1
+> improvements: `window: parzen` (eps'' >= 0), `modes.basis: effective`
+> (mode table in the eigenbasis of the force-fitted D_eff), block and
+> run-to-run errors (also for the mode table and TO / LO),
+> `_eps_tensor.dat` and `_modes.png`, `fit.terms: auto` and
+> `use_component: all`, `masses_source`, and `--check` items for the MD
+> settings (time step, frame interval, thermostat, Nyquist) read from the
+> md checkpoint or the VASP OUTCAR.  Default results are unchanged
+> (regression on the 58 validation units).
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -646,7 +656,7 @@ Gervais-Piriou) and a Kramers-Kronig check.  `--check` diagnoses the runs
 paths are read against the YAML file's directory.  Validated in nozuchi
 (Tier 2a / 3a within 1.5 % of a force-based reference); the port
 reproduces nozuchi 0.2.0a2 on those inputs (ADR-0051).  VDOS, SED and the
-Raman temperature shift follow (ADR-0050 stages P3-P6).
+Raman temperature shift follow (ADR-0050 stages P4-P6).
 
 Since 0.4.0a2 (ADR-0052): trajectories may be XDATCAR, extxyz or LAMMPS
 dump (detected from the file; atoms of one species must be contiguous, as
@@ -659,6 +669,22 @@ the MD cell itself up to 1000 atoms (relaxed at fixed cell; written as
 auto` (the default) takes born.born_charges, then the potential's point
 charges, then `dipole.charges`.  `md` writes velocities (extxyz A/fs,
 LAMMPS dump A/ps) with `traj_velocities: true`.
+
+Since 0.4.0a5 (ADR-0054): `spectrum.window: parzen` gives a non-negative
+eps'' (biased ACF; lines ~30 % wider than with hann at the same max_lag);
+`modes.basis: effective` (with forces) reports the mode table and mode
+spectra in the eigenbasis of the force-fitted D_eff, totals unchanged;
+errors are pooled block and run-to-run (below 5 runs the larger is the
+headline), with errors for the mode table and the TO / LO peaks;
+`<prefix>_eps_tensor.dat` holds all six components with errors and
+`<prefix>_modes.png` the largest modes; `fit: {terms: auto,
+use_component: all}` starts the fit from the mode table (or the eps''
+peaks) and fits xx, yy, zz and iso separately; `masses_source` takes the
+masses of the md input YAML or a VASP OUTCAR; `--check` compares the time
+step, frame interval and thermostat of the MD (md_checkpoint.npz or OUTCAR
+header) with the YAML, tests the highest IR mode against 0.6 x Nyquist
+and draws `<prefix>_check.png`.  A worked example with a synthetic
+harmonic crystal is in docs/examples/mdspec.
 
 ### NEMD and the decomposition of kappa (ADR-0020)
 

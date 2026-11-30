@@ -145,6 +145,7 @@ def build_projection(mcfg: dict, symbols, frac_mean, lattice, z, masses) -> dict
         "p": p_all[:, keep],
         "freq_THz": f[keep],
         "index": keep + 1,  # 1-based mode numbers of the source
+        "basis": mcfg.get("basis", "harmonic"),  # decomposition basis (ADR-0054 B2)
         # symmetry-degenerate sets among the kept modes (indices into the kept list): their mutual
         # cross terms are dropped by the estimator (zero in equilibrium, basis-dependent otherwise)
         "groups": [g for g in degenerate_groups(f[keep]) if len(g) > 1] if len(keep) else [],

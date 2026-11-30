@@ -95,24 +95,77 @@ def subspaces(p: np.ndarray, share: float = 1e-4) -> list[np.ndarray]:
     return [np.flatnonzero(p[a] ** 2 > share * max((p[a] ** 2).sum(), 1e-300)) for a in range(3)]
 
 
-def static_tensor(q: np.ndarray, g: np.ndarray, p: np.ndarray, volume_a3: float) -> np.ndarray:
+# A condition number of D_eff above this is warned (ADR-0054 B5): the
+# eigenvalues are omega_m^2 of the modes in the fit, so 1e6 means a frequency
+# ratio of 1000 inside one component's subspace -- a near-zero (rigid, acoustic
+# or drifting) direction, not a lattice mode.
+COND_WARN = 1.0e6
+
+
+def static_tensor(
+    q: np.ndarray, g: np.ndarray, p: np.ndarray, volume_a3: float, warn: bool = False
+) -> np.ndarray:
     """Delta eps_ab = p_a D_eff^-1 p_b^T / (eps0 V), D_eff fitted on the modes of M_a and M_b.
 
     Restricting the fit per component keeps IR-silent near-degenerate modes out
     (SiC: folded X modes 0.15 THz from the TO, beat period longer than the run,
     biased an all-optical fit by 2 %; ADR-0006).
+
+    Guard (ADR-0054 B5): a component whose D_eff has a non-positive eigenvalue
+    (an unstable or unsampled direction: D_eff^-1 is meaningless there) is NaN,
+    written as null; a condition number above COND_WARN is only warned.
+    ``warn`` is False for the block estimates, so a run warns once.
     """
+    import warnings
+
     pref = E_CHARGE * ANGSTROM**2 / (EPS0 * volume_a3 * ANGSTROM**3)  # e^2 A^2 / eV -> 1
     sub = subspaces(p)
     out = np.zeros((3, 3))
+    lab = ("x", "y", "z")
     for a in range(3):
         for b in range(a, 3):
             modes = np.union1d(sub[a], sub[b])
             if len(modes) == 0:
                 continue
             dm = d_eff(q[:, modes], g[:, modes])
+            ev = np.linalg.eigvalsh(dm)
+            comp = lab[a] + lab[b]
+            if not ev[0] > 0:
+                out[a, b] = out[b, a] = np.nan
+                if warn:
+                    warnings.warn(
+                        f"force estimator, component {comp}: D_eff has a non-positive "
+                        f"eigenvalue ({ev[0]:.3g} eV/(amu A^2), {len(modes)} modes); "
+                        "eps_static_force of this component is null (ADR-0054 B5)",
+                        stacklevel=2,
+                    )
+                continue
+            if warn and ev[-1] / ev[0] > COND_WARN:
+                warnings.warn(
+                    f"force estimator, component {comp}: D_eff condition number "
+                    f"{ev[-1] / ev[0]:.2g} > {COND_WARN:.0e} (a near-zero direction in the "
+                    "fit; check rigid drift and the mode set, ADR-0054 B5)",
+                    stacklevel=2,
+                )
             out[a, b] = out[b, a] = p[a, modes] @ np.linalg.solve(dm, p[b, modes]) * pref
     return out
+
+
+def d_eff_pooled(pairs) -> np.ndarray:
+    """D_eff of several runs pooled: per-run means removed, covariances summed (ADR-0054 B2)."""
+    a = b = 0.0
+    for q, g in pairs:
+        dq, dg = q - q.mean(axis=0), g - g.mean(axis=0)
+        a = a + dg.T @ dq
+        b = b + dq.T @ dq
+    dm = -a @ np.linalg.inv(b)
+    return 0.5 * (dm + dm.T)
+
+
+def to_thz(d2: np.ndarray) -> np.ndarray:
+    """Signed frequencies [THz] of D_eff eigenvalues [eV / (amu A^2)] (negative: unstable)."""
+    d2 = np.asarray(d2, float) * E_CHARGE / (AMU * ANGSTROM**2)  # s^-2
+    return np.sign(d2) * np.sqrt(np.abs(d2)) / (2 * np.pi * 1e12)
 
 
 def frequencies(q: np.ndarray, g: np.ndarray) -> np.ndarray:

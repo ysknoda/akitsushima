@@ -311,6 +311,17 @@ equally (so it sums to the total), with the diagonal-only value, the
 peak frequency and the linewidth. The cross share is what cross terms
 carry.
 
+**Effective basis** (mdspec):
+The eigenbasis of the force-fitted D_eff, pooled over the runs
+(`modes.basis: effective`). Only the mode table and the mode spectra are
+written in it; the estimator total is the same as in the harmonic basis.
+_Avoid_: anharmonic modes (D_eff is a q = 0 harmonic fit)
+
+**Headline error** (mdspec):
+The error reported as `*_err`: the pooled block error for one run, the
+larger of block and run-to-run below 5 runs, the run-to-run error from 5
+runs on.
+
 **KK check**:
 eps' rebuilt from eps'' by Kramers-Kronig and compared with the direct
 FDT eps'; a consistency diagnostic only.

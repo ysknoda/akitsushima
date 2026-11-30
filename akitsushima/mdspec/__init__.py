@@ -108,6 +108,86 @@ def _temperature(cfg: dict, n_frames: int, log) -> float:
     return float(allt.mean())
 
 
+_COMP = {"xx": 0, "yy": 1, "zz": 2, "iso": None}
+
+
+def _fit(cfg, res, freq, unit, eps_inf, prefix, comp, log, file_tag=""):
+    """Fit one component (ADR-0005; terms: auto and per-component fits, ADR-0054 B7)."""
+    fc = cfg["fit"]
+    ij = _COMP[comp]
+
+    def pick(t):
+        return spectrum.iso(t) if ij is None else t[:, ij, ij]
+
+    f_thz = freq * spectrum.UNIT_SCALE[unit] / 1e12
+    lo, hi = fc["freq_range"] or (freq[1], freq[-1])
+    sel = (freq >= lo) & (freq <= hi)
+    einf = float(spectrum.iso(eps_inf)) if ij is None else float(eps_inf[ij, ij])
+    fcc = fc
+    if fc["terms"] == "auto":
+        terms = fitting.auto_terms(
+            fc["model"],
+            ij,
+            f_thz[sel],
+            pick(res["eps_re"])[sel],
+            pick(res["eps_im"])[sel],
+            res.get("mode_table"),
+            optics.peaks,
+        )
+        f_sel = f_thz[sel]
+        if fc["model"] == "additive":
+            terms = [t for t in terms if f_sel[0] <= t["f0"] <= f_sel[-1]]
+        fcc = dict(fc, terms=terms, candidates=None)
+        log(f"[fit] {comp}: terms auto -> {len(terms)} term(s) ({fc['model']})")
+    best, fit_all = fitting.fit_with_candidates(
+        f_thz[sel],
+        pick(res["eps_re"])[sel],
+        pick(res["eps_im"])[sel],
+        einf,
+        fcc,
+        pick(res["eps_re_err"])[sel],
+        pick(res["eps_im_err"])[sel],
+    )
+    fit_plot = {"freq": freq[sel], "fit_re": best["fit_re"], "fit_im": best["fit_im"]}
+    fit_out = {k: v for k, v in best.items() if k not in ("fit_re", "fit_im")}
+    np.savetxt(
+        f"{prefix}_fit{file_tag}.dat",
+        np.column_stack([freq[sel], best["fit_re"], best["fit_im"]]),
+        header=f"freq_{unit} eps_re_fit eps_im_fit  ({comp}, {best['model']})",
+        fmt="%.10e",
+    )
+    log(f"[fit] {comp}: BIC {best['bic']:.2f}, reduced chi2 {best['reduced_chi2']:.3f}")
+    for nm, v, e in zip(best["names"], best["params"], best["errors"]):
+        tag = " (at bound)" if nm in best["at_bound"] else ""
+        log(f"      {nm:28s} {v:12.6g} +/- {e:.3g}{tag}")
+    return fit_out, fit_plot, fit_all
+
+
+def _optics_errors(opt_sum, res, freq, unit, eps_inf):
+    """Run-to-run errors of the TO / LO peaks (ADR-0054 B3); null for one run or when
+    the runs do not all show the same number of peaks."""
+    n_runs = res["n_runs"]
+    per = []
+    if n_runs > 1:
+        for re_r, im_r in zip(res["per_run_re"], res["per_run_im"]):
+            _, s_r = optics.analyse(
+                freq,
+                freq * spectrum.UNIT_SCALE[unit],
+                eps_inf[None] + re_r,
+                im_r,
+                res[f"static_{res['estimator']}"],
+                eps_inf,
+            )
+            per.append(s_r)
+    for lab, entry in opt_sum.items():
+        for key in ("to_peaks", "lo_peaks"):
+            e = None
+            if per and all(len(s[lab][key]) == len(entry[key]) for s in per) and entry[key]:
+                v = np.array([s[lab][key] for s in per], float)
+                e = (v.std(axis=0, ddof=1) / np.sqrt(len(v))).tolist()
+            entry[f"{key}_err"] = e
+
+
 def run(cfg: dict | str | Path, log=print) -> dict:
     """Run the full analysis for a validated config (or a YAML path); return the summary."""
     if not isinstance(cfg, dict):
@@ -119,6 +199,9 @@ def run(cfg: dict | str | Path, log=print) -> dict:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         runs, z, header = compute_runs(cfg, log)
+        from .check import settings_warnings  # ADR-0054 B4: POTIM / NBLOCK vs the YAML
+
+        settings_warnings(cfg)
         temps = _run_temperatures(cfg, runs, log)
         temperature = float(np.mean(temps))
         masses, msrc = None, None
@@ -127,6 +210,7 @@ def run(cfg: dict | str | Path, log=print) -> dict:
             if (
                 not outcars
                 and not cfg["masses"]
+                and not cfg.get("masses_source")
                 and not header.comment.lower().startswith("akitsushima")
             ):
                 warnings.warn(
@@ -152,41 +236,23 @@ def run(cfg: dict | str | Path, log=print) -> dict:
         ):
             if k in res:
                 res[k] = res[k][keep]
+        for k in ("per_run_re", "per_run_im"):
+            if res.get(k) is not None:
+                res[k] = res[k][:, keep]
         freq = freq[keep]
 
         fit_out, fit_plot, fit_all = None, None, None
         if cfg["fit"] is not None:
-            fc = cfg["fit"]
-            comp = fc["use_component"]
-            ij = {"xx": 0, "yy": 1, "zz": 2}.get(comp)
-
-            def pick(t, ij=ij):
-                return spectrum.iso(t) if ij is None else t[:, ij, ij]
-
-            f_thz = freq * spectrum.UNIT_SCALE[unit] / 1e12
-            lo, hi = fc["freq_range"] or (freq[1], freq[-1])
-            sel = (freq >= lo) & (freq <= hi)
-            einf = float(spectrum.iso(eps_inf)) if ij is None else float(eps_inf[ij, ij])
-            best, fit_all = fitting.fit_with_candidates(
-                f_thz[sel],
-                pick(res["eps_re"])[sel],
-                pick(res["eps_im"])[sel],
-                einf,
-                fc,
-                pick(res["eps_re_err"])[sel],
-                pick(res["eps_im_err"])[sel],
-            )
-            fit_plot = {"freq": freq[sel], "fit_re": best["fit_re"], "fit_im": best["fit_im"]}
-            fit_out = {k: v for k, v in best.items() if k not in ("fit_re", "fit_im")}
-            np.savetxt(
-                f"{prefix}_fit.dat",
-                np.column_stack([freq[sel], best["fit_re"], best["fit_im"]]),
-                header=f"freq_{unit} eps_re_fit eps_im_fit  ({comp}, {best['model']})",
-                fmt="%.10e",
-            )
-            log(f"[fit] {comp}: BIC {best['bic']:.2f}, reduced chi2 {best['reduced_chi2']:.3f}")
-            for nm, v, e in zip(best["names"], best["params"], best["errors"]):
-                log(f"      {nm:28s} {v:12.6g} +/- {e:.3g}")
+            comp = cfg["fit"]["use_component"]
+            if comp == "all":  # every component separately, keyed by component (ADR-0054 B7)
+                fit_out, fit_all = {}, None
+                for c in ("xx", "yy", "zz", "iso"):
+                    o, pl, _ = _fit(cfg, res, freq, unit, eps_inf, prefix, c, log, f"_{c}")
+                    fit_out[c] = o
+                    if c == "iso":
+                        fit_plot = pl
+            else:
+                fit_out, fit_plot, fit_all = _fit(cfg, res, freq, unit, eps_inf, prefix, comp, log)
 
         est = res["estimator"]
         opt_q, opt_sum = optics.analyse(
@@ -197,8 +263,10 @@ def run(cfg: dict | str | Path, log=print) -> dict:
             res[f"static_{est}"],
             eps_inf,
         )
+        _optics_errors(opt_sum, res, freq, unit, eps_inf)
         optics.write(Path(f"{prefix}_optics.dat"), freq, unit, opt_q)
         output.write_eps(Path(f"{prefix}_eps.dat"), freq, unit, res)
+        output.write_eps_tensor(Path(f"{prefix}_eps_tensor.dat"), freq, unit, res)
         if "mode_eps_im" in res:
             output.write_modes(Path(f"{prefix}_modes.dat"), freq, unit, res)
         output.write_acf(Path(f"{prefix}_acf.dat"), res)
@@ -232,10 +300,16 @@ def run(cfg: dict | str | Path, log=print) -> dict:
                 unit,
                 res,
                 fit_plot,
-                cfg["fit"]["use_component"] if cfg["fit"] else "iso",
+                (
+                    "iso"
+                    if not cfg["fit"] or cfg["fit"]["use_component"] == "all"
+                    else cfg["fit"]["use_component"]
+                ),
                 optics=opt_q,
                 n_runs=len(runs),
             )
+            if "mode_eps_im" in res:  # ADR-0054 B6
+                output.plot_modes(Path(f"{prefix}_modes.png"), freq, unit, res)
 
     est = res["estimator"]
     static = res[f"static_{est}"]
@@ -250,6 +324,10 @@ def run(cfg: dict | str | Path, log=print) -> dict:
         "eps_static_iso_err": float(np.sqrt(np.sum(np.diag(static_err) ** 2)) / 3),
         "eps_static_raw": res["static_raw"],
         "eps_static_raw_err": res["static_raw_err"],
+        # pooled block and run-to-run errors; the headline *_err is the larger of the two
+        # below 5 runs, the run-to-run error from 5 runs on (ADR-0054 B3)
+        "eps_static_err_block": res[f"static_{est}_err_block"],
+        "eps_static_err_runs": res[f"static_{est}_err_runs"],
         "eps_static_fsum": res["static_fsum"],
         "eps_static_fsum_err": res["static_fsum_err"],
         "eps_static_mode": res["static_mode"],
@@ -257,6 +335,11 @@ def run(cfg: dict | str | Path, log=print) -> dict:
         "modes": res["modes"],
         "eps_static_force": res["static_force"],
         "eps_static_force_err": res["static_force_err"],
+        "eps_static_force_err_block": res["static_force_err_block"],
+        "eps_static_force_err_runs": res["static_force_err_runs"],
+        "n_runs": res["n_runs"],
+        "mode_basis": res.get("mode_basis"),
+        "eps_static_mode_effective_norm": res.get("static_mode_effective_norm"),
         "force_modes": res["force_modes"],
         "optics": opt_sum,
         "mode_table": res.get("mode_table"),

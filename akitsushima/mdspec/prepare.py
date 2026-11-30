@@ -274,7 +274,7 @@ def prepare(cfg: dict, base, log=print) -> dict:
         "file": str(npz),
         "unit_cell": str(unit),
         "supercell": list(np.asarray(sc).tolist()),
-        **{k: v for k, v in spec.items() if k in ("map_tolerance", "ir_share")},
+        **{k: v for k, v in spec.items() if k in ("map_tolerance", "ir_share", "basis")},
     }
     return validate(raw, base)
 

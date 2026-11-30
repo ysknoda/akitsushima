@@ -29,6 +29,63 @@ def write_eps(path: Path, freq, unit: str, res: dict) -> None:
     np.savetxt(path, np.column_stack(cols), header=" ".join(names), fmt="%.10e")
 
 
+TENSOR = (("xx", 0, 0), ("yy", 1, 1), ("zz", 2, 2), ("yz", 1, 2), ("xz", 0, 2), ("xy", 0, 1))
+
+
+def write_eps_tensor(path: Path, freq, unit: str, res: dict) -> None:
+    """All six independent components with their errors (ADR-0054 B6); _eps.dat is unchanged."""
+    cols, names = [freq], [f"freq_{unit}"]
+    for lab, i, j in TENSOR:
+        cols += [
+            res["eps_re"][:, i, j],
+            res["eps_im"][:, i, j],
+            res["eps_re_err"][:, i, j],
+            res["eps_im_err"][:, i, j],
+        ]
+        names += [f"eps_re_{lab}", f"eps_im_{lab}", f"err_re_{lab}", f"err_im_{lab}"]
+    np.savetxt(path, np.column_stack(cols), header=" ".join(names), fmt="%.10e")
+
+
+N_MODES_PLOT = 8  # modes per component in <prefix>_modes.png (ADR-0054 B6)
+
+
+def plot_modes(path: Path, freq, unit: str, res: dict, freq_max=None) -> None:
+    """eps'' per diagonal component: the total and the N_MODES_PLOT modes with the largest
+    Delta eps (split decomposition, which sums to the total)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rows = res["mode_table"]
+    sel = freq <= (freq_max if freq_max else freq[-1])
+    fig, ax = plt.subplots(3, 1, figsize=(9, 10), sharex=True, constrained_layout=True)
+    tag = "e" if res.get("mode_basis") == "effective" else "m"
+    for a, lab in enumerate(("xx", "yy", "zz")):
+        d = np.array([r["d_eps"][a] for r in rows])
+        top = np.argsort(-np.abs(d))[:N_MODES_PLOT]
+        ax[a].plot(freq[sel], res["eps_im"][sel, a, a], color="k", lw=1.4, label="total")
+        for k in top:
+            if d[k] == 0:
+                continue
+            fp = rows[k]["freq_peak"] or rows[k]["freq_effective"]
+            ax[a].plot(
+                freq[sel],
+                res["mode_eps_im"][sel, k, a],
+                lw=0.9,
+                label=f"{tag}{rows[k]['index']} ({fp:.2f} THz, {d[k]:.3g})",
+            )
+        ax[a].axhline(0, color="0.6", lw=0.6)
+        ax[a].set(ylabel=f"eps''_{lab}")
+        ax[a].legend(fontsize=7, ncol=2)
+        ax[a].grid(ls=":", lw=0.5)
+    ax[-1].set(xlabel=f"frequency ({unit})")
+    basis = res.get("mode_basis", "harmonic")
+    ax[0].set_title(f"mode-resolved eps'' ({basis} basis; legend: peak, Delta eps)")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
 def write_modes(path: Path, freq, unit: str, res: dict) -> None:
     """eps''_m,aa(omega) of every kept Gamma mode (ADR-0010 F2): split (cross terms halved,
     sums to the total) and diagonal-only columns per mode and component."""

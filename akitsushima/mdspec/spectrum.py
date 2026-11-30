@@ -56,12 +56,30 @@ def lag_window(name: str, n: int) -> np.ndarray:
     """One-sided lag window of length n (n-1 = max lag)."""
     if name == "hann":
         return 0.5 * (1.0 + np.cos(np.pi * np.arange(n) / (n - 1)))
+    if name == "parzen":
+        # Parzen lag window (Priestley, Spectral Analysis and Time Series (1981),
+        # sec. 6.2.3): its spectral window is non-negative, so with the biased
+        # ACF the spectral estimate cannot go negative (ADR-0054 B1)
+        u = np.arange(n) / (n - 1)
+        return np.where(u <= 0.5, 1.0 - 6.0 * u**2 + 6.0 * u**3, 2.0 * (1.0 - u) ** 3)
     return np.ones(n)
 
 
-def fdt_transform(c: np.ndarray, dt_s: float, window: str, nfft: int):
-    """Return (freq_Hz, X', X'') with X = (eps - eps_inf) * eps0 V kB T in (e A)^2 units."""
+def fdt_transform(c: np.ndarray, dt_s: float, window: str, nfft: int, n_series: int | None = None):
+    """Return (freq_Hz, X', X'') with X = (eps - eps_inf) * eps0 V kB T in (e A)^2 units.
+
+    With the Parzen window the unbiased correlation c is turned into the
+    biased one, c (n - tau) / n, n = n_series the length of the series it
+    came from: the biased estimate is a positive semi-definite sequence and
+    the Parzen spectral window is non-negative, so eps'' of every diagonal
+    component of the raw / fsum estimators is >= 0 (ADR-0054 B1).  C(0),
+    hence every static value, is unchanged.
+    """
     w = lag_window(window, len(c))
+    if window == "parzen":
+        if n_series is None:
+            raise ValueError("fdt_transform: window parzen needs n_series (biased ACF)")
+        w = w * (1.0 - np.arange(len(c)) / n_series)
     cw = c * w[:, None, None]
     cw[0] *= 0.5  # trapezoid weight at t = 0
     spec = rfft(cw, n=nfft, axis=0) * dt_s  # sum c_n e^{-i w t_n} dt
@@ -186,14 +204,55 @@ def _mode_single(qd, pm, sm, groups, dt_s, max_lag, window, nfft):
         c -= correlation_tensor(amp[:, g] @ pm[:, g].T, max_lag)
         for i in g:
             c += correlation_tensor(amp[:, [i]] * pm[:, i][None, :], max_lag)
-    freq, xr, xi = fdt_transform(c, dt_s, window, nfft)
+    freq, xr, xi = fdt_transform(c, dt_s, window, nfft, n_series=len(qd))
     return freq, xr, xi, c
 
 
 def _single(dm, dt_s, max_lag, window, nfft):
     c = correlation_tensor(dm, max_lag)
-    freq, xr, xi = fdt_transform(c, dt_s, window, nfft)
+    freq, xr, xi = fdt_transform(c, dt_s, window, nfft, n_series=len(dm))
     return freq, xr, xi, c
+
+
+def _err(arrs) -> np.ndarray:
+    """Standard error of the mean over the first axis (NaN for fewer than two entries)."""
+    a = np.array(arrs, dtype=float)
+    return a.std(axis=0, ddof=1) / np.sqrt(len(a)) if len(a) > 1 else np.full(a.shape[1:], np.nan)
+
+
+# Below this many independent runs the run-to-run error is itself uncertain
+# (its relative error is ~1 / sqrt(2 (n - 1)): 71 % for 2 runs, 41 % for 4),
+# so the larger of it and the pooled block error is the headline (ADR-0054 B3).
+MIN_RUNS_RUN_ERROR = 5
+
+
+def combine_errors(runs_err, block_err, n_runs: int):
+    """(headline, block, runs) errors (ADR-0054 B3)."""
+    if n_runs == 1:
+        return block_err, block_err, None
+    if n_runs < MIN_RUNS_RUN_ERROR:
+        return np.fmax(runs_err, block_err), block_err, runs_err
+    return runs_err, block_err, runs_err
+
+
+def effective_basis(runs, proj) -> dict:
+    """Eigenbasis of the D_eff pooled over all runs, for the decomposition (ADR-0054 B2).
+
+    Columns of ``u`` are the effective modes (ascending eigenvalue) in the
+    coordinates of the kept harmonic modes.
+    """
+    pairs = [(r.modes[r.force_idx], r.forces) for r in runs]
+    lam, u = np.linalg.eigh(fr.d_eff_pooled(pairs))
+    f_harm = np.asarray(proj["freq_THz"], float)
+    w = u**2
+    dom = np.argmax(w, axis=0)
+    return {
+        "u": u,
+        "freq_force": fr.to_thz(lam).tolist(),
+        "harmonic_index": [int(proj["index"][i]) for i in dom],
+        "harmonic_overlap": [float(w[i, n]) for n, i in enumerate(dom)],
+        "harmonic_freq": [float(f_harm[i]) for i in dom],
+    }
 
 
 def analyse(
@@ -237,6 +296,12 @@ def analyse(
             "energies bias it (ADR-0003 item 10); use estimator mode",
             stacklevel=2,
         )
+    eff = None
+    if use_mode and proj.get("basis") == "effective":
+        if not all(r.forces is not None for r in runs):
+            raise ValueError("modes.basis: effective needs forces for every run (ADR-0054 B2)")
+        eff = effective_basis(runs, proj)
+    u_eff = eff["u"] if eff is not None else None
     per_run = []
     for r, t_run in zip(runs, temps):
         q_exact = KB * t_run / (AMU * ANGSTROM**2)  # <Qdot_m^2> canonical, (sqrt(amu) A/s)^2
@@ -302,16 +367,48 @@ def analyse(
                 "variance_outside_modes": outside,
                 "index": proj["index"].tolist(),
             }
-            # mode-resolved spectra and line shapes (ADR-0010 F2)
+            # mode-resolved spectra and line shapes (ADR-0010 F2), in the harmonic or the
+            # effective basis (ADR-0054 B2); the estimator total above is the same in both
             mode_spec = modespec.mode_spectra(
-                qd, pm, sm, groups, dt_s, max_lag, window, nfft, pref, fdt_transform
+                qd, pm, sm, groups, dt_s, max_lag, window, nfft, pref, fdt_transform, u_eff
             )
-            f_eff = np.asarray(mode_info["freq_effective"]) * 1e12
-            mode_lines = [modespec.line_fit(qd[:, m], dt_s, f_eff[m]) for m in range(qd.shape[1])]
+            if u_eff is None:
+                f_eff = np.asarray(mode_info["freq_effective"]) * 1e12
+                mode_lines = [
+                    modespec.line_fit(qd[:, m], dt_s, f_eff[m]) for m in range(qd.shape[1])
+                ]
+            else:
+                qe = qd @ u_eff  # effective normal coordinates
+                qe_dot2 = mdot2_md(qe, dt_s)
+                qe2 = (qe**2).mean(axis=0)
+                pe = (pm * np.sqrt(sm)[None, :]) @ u_eff  # weights of the decomposition
+                f_eff = np.sqrt(qe_dot2 / np.where(qe2 > 0, qe2, np.inf)) / (2 * np.pi * 1e12)
+                mode_info.update(
+                    {
+                        "freq_harmonic": eff["harmonic_freq"],
+                        "freq_effective": f_eff.tolist(),
+                        "kinetic_ratio": (qe_dot2 / q_exact).tolist(),
+                        "d_eps_diag": (pe**2 * qe2[None, :] * pref).tolist(),
+                        "index": list(range(1, len(f_eff) + 1)),
+                        "freq_force": eff["freq_force"],
+                        "harmonic_index": eff["harmonic_index"],
+                        "harmonic_overlap": eff["harmonic_overlap"],
+                    }
+                )
+                mode_lines = [
+                    modespec.line_fit(qe[:, m], dt_s, f_eff[m] * 1e12)
+                    for m in range(qe.shape[1])
+                ]
+                # measurement only (ADR-0011 decision 4 B2): the total with the s_m
+                # normalisation in the effective basis; not used as an estimator
+                se = _ratio(np.full(len(qe_dot2), q_exact), qe_dot2)
+                ae = qe * np.sqrt(se)[None, :]
+                pu = pm @ u_eff
+                mode_info["static_effective_norm"] = pu @ (ae.T @ ae / len(ae)) @ pu.T * pref
         force_static, force_blocks, force_info = None, None, None
         if r.forces is not None and proj is not None and r.modes is not None:
             qf = r.modes[r.force_idx]
-            force_static = fr.static_tensor(qf, r.forces, proj["p"], vol)
+            force_static = fr.static_tensor(qf, r.forces, proj["p"], vol, warn=True)
             force_blocks = [
                 fr.static_tensor(qf[i], r.forces[i], proj["p"], vol)
                 for i in np.array_split(np.arange(len(qf)), nb)
@@ -348,6 +445,10 @@ def analyse(
                     bqd, proj["p"], sbm, proj.get("groups", []), dt_s, lag_b, window, nfft
                 )
                 blk.update({"re": bmr * pref, "im": bmi * pref, "mode_s": bmc[0] * pref})
+                blk["mode_split_s"] = (
+                    modespec.split_static(bqd, proj["p"], sbm, proj.get("groups", []), u_eff)[0]
+                    * pref
+                )
             blocks.append(blk)
         fsum_scale = scale
         if exact is not None and not use_fsum:
@@ -382,13 +483,9 @@ def analyse(
     def stack(key):
         return np.array([p[key] for p in per_run])
 
-    def err(arrs):
-        a = np.array(arrs)
-        return (
-            a.std(axis=0, ddof=1) / np.sqrt(len(a)) if len(a) > 1 else np.full(a.shape[1:], np.nan)
-        )
-
-    if len(per_run) == 1:
+    err = _err
+    n_runs = len(per_run)
+    if n_runs == 1:
         warnings.warn(
             "single run: error bars are block errors of one trajectory and contain no "
             "seed-to-seed scatter, which was larger in validation (ADR-0006, ADR-0009); "
@@ -396,15 +493,31 @@ def analyse(
             stacklevel=2,
         )
     re_mean, im_mean = stack("re").mean(axis=0), stack("im").mean(axis=0)
-    if len(per_run) > 1:  # independent runs: run-to-run errors
-        re_err, im_err = err(stack("re")), err(stack("im"))
-        raw_err, norm_err = err(stack("raw_static")), err(stack("norm_static"))
-        mode_err = err(stack("mode_static")) if use_mode else None
-    else:
-        b = per_run[0]["blocks"]
-        re_err, im_err = err([x["re"] for x in b]), err([x["im"] for x in b])
-        raw_err, norm_err = err([x["raw_s"] for x in b]), err([x["norm_s"] for x in b])
-        mode_err = err([x["mode_s"] for x in b]) if use_mode else None
+    # pooled block errors over every block of every run, and with several runs the
+    # run-to-run errors; the headline follows combine_errors (ADR-0054 B3)
+    allb = [x for p in per_run for x in p["blocks"]]
+    blk = {
+        "re": err([x["re"] for x in allb]),
+        "im": err([x["im"] for x in allb]),
+        "raw": err([x["raw_s"] for x in allb]),
+        "norm": err([x["norm_s"] for x in allb]),
+        "mode": err([x["mode_s"] for x in allb]) if use_mode else None,
+    }
+    rr = {k: None for k in blk}
+    if n_runs > 1:
+        rr = {
+            "re": err(stack("re")),
+            "im": err(stack("im")),
+            "raw": err(stack("raw_static")),
+            "norm": err(stack("norm_static")),
+            "mode": err(stack("mode_static")) if use_mode else None,
+        }
+    errs = {
+        k: combine_errors(rr[k], blk[k], n_runs) if blk[k] is not None else (None, None, None)
+        for k in blk
+    }
+    re_err, im_err = errs["re"][0], errs["im"][0]
+    raw_err, norm_err, mode_err = errs["raw"][0], errs["norm"][0], errs["mode"][0]
 
     mode_extra = {}
     if use_mode:
@@ -427,7 +540,9 @@ def analyse(
                 [p["mode_lines"] for p in per_run],
                 [p["mode_spec"]["static"] for p in per_run],
                 [p["mode_spec"]["static_diag"] for p in per_run],
+                err([b["mode_split_s"] for b in per_run[0]["blocks"]]) if n_runs == 1 else None,
             ),
+            "mode_basis": "effective" if u_eff is not None else "harmonic",
             "mode_residual": {
                 # split decomposition vs the estimator total: round-off only
                 "split_static": ((tot_s - m_s.sum(axis=0)) / den_s).tolist(),
@@ -440,10 +555,14 @@ def analyse(
             },
         }
     use_force = all(p["force_static"] is not None for p in per_run)
-    force_err = None
+    force_err = force_err_block = force_err_runs = None
     if use_force:
-        force_err = (
-            err(stack("force_static")) if len(per_run) > 1 else err(per_run[0]["force_blocks"])
+        fb = err([b for p in per_run for b in p["force_blocks"]])
+        fr_ = err(stack("force_static")) if n_runs > 1 else None
+        force_err, force_err_block, force_err_runs = combine_errors(fr_, fb, n_runs)
+    if use_mode and u_eff is not None:
+        mode_extra["static_mode_effective_norm"] = eps_inf + np.mean(
+            [p["mode_info"]["static_effective_norm"] for p in per_run], axis=0
         )
     eps_re = eps_inf[None] + re_mean
     out = {
@@ -465,6 +584,17 @@ def analyse(
         "modes": [p["mode_info"] for p in per_run] if use_mode else None,
         "static_force": eps_inf + stack("force_static").mean(axis=0) if use_force else None,
         "static_force_err": force_err,
+        "static_force_err_block": force_err_block,
+        "static_force_err_runs": force_err_runs,
+        "static_raw_err_block": errs["raw"][1],
+        "static_raw_err_runs": errs["raw"][2],
+        "static_fsum_err_block": errs["norm"][1] if exact is not None else None,
+        "static_fsum_err_runs": errs["norm"][2] if exact is not None else None,
+        "static_mode_err_block": errs["mode"][1],
+        "static_mode_err_runs": errs["mode"][2],
+        "n_runs": n_runs,
+        "per_run_re": stack("re") if n_runs > 1 else None,
+        "per_run_im": stack("im") if n_runs > 1 else None,
         "force_modes": [p["force_info"] for p in per_run] if use_force else None,
         **mode_extra,
         "estimator": "mode" if use_mode else ("fsum" if use_fsum else "raw"),

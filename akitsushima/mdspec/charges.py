@@ -59,6 +59,11 @@ def read_outcar_pomass(path: str | Path) -> list[float]:
     return [float(v) for v in vals]
 
 
+def read_outcar_species(path: str | Path) -> list[str]:
+    """Element of each POTCAR (VRHFIN =X:), in POTCAR order (ADR-0054 B8)."""
+    return _outcar_header_matches(path, r"VRHFIN\s*=\s*([A-Z][a-z]?)")
+
+
 def read_outcar_temperatures(path: str | Path) -> np.ndarray:
     """Instantaneous temperature of every MD step (from '(temperature ... K)'), streamed."""
     rx, temps = re.compile(r"\(temperature\s+([-\d.]+)\s+K\)"), []
@@ -193,14 +198,47 @@ def born_charges(cfg_born: dict, symbols_sc, frac_mean, lattice_sc) -> np.ndarra
 
 
 def run_masses(cfg: dict, header):
-    """Per-atom masses for a validated config: YAML > POMASS of the temperature_source OUTCARs > standard."""
+    """Per-atom masses for a validated config (ADR-0054 B8):
+    YAML masses > masses_source > POMASS of the temperature_source OUTCARs > standard."""
     outcars = [s for s in (cfg["temperature_source"] or []) if not is_thermo_log(s)]
-    masses, source = atom_masses(header.symbols, header.species, cfg["masses"], outcars)
+    masses, source = atom_masses(
+        header.symbols, header.species, cfg["masses"], outcars, cfg.get("masses_source")
+    )
     return masses, source, outcars
 
 
-def atom_masses(symbols: list[str], species_order: list[str], override: dict, outcars=None):
-    """Per-atom masses [amu] and their source: YAML > OUTCAR POMASS > standard weights."""
+def source_masses(path) -> tuple[dict, str]:
+    """{species: mass} and a label from a masses_source (ADR-0054 B8).
+
+    An akitsushima input YAML gives its ``md.masses`` (the masses the MD
+    used; species not listed there took the standard atomic weights, the
+    same table as here); anything else is read as a VASP OUTCAR (POMASS,
+    with the species of its POTCAR headers).
+    """
+    path = Path(path)
+    if path.suffix.lower() in (".yaml", ".yml"):
+        import yaml
+
+        with open(path) as fh:
+            d = yaml.safe_load(fh) or {}
+        md = d.get("md") if isinstance(d, dict) else None
+        if not isinstance(md, dict):
+            raise ValueError(f"masses_source {path}: no 'md:' section (akitsushima md input)")
+        table = {str(k): float(v) for k, v in (md.get("masses") or {}).items()}
+        return table, "akitsushima md input"
+    pm = read_outcar_pomass(path)
+    sp = read_outcar_species(path)
+    if len(sp) != len(pm):
+        raise ValueError(
+            f"masses_source {path}: {len(pm)} POMASS values for species {sp} (VASP OUTCAR?)"
+        )
+    return dict(zip(sp, pm)), "OUTCAR POMASS (masses_source)"
+
+
+def atom_masses(
+    symbols: list[str], species_order: list[str], override: dict, outcars=None, masses_source=None
+):
+    """Per-atom masses [amu] and their source: YAML > masses_source > OUTCAR POMASS > standard."""
     table, source = {}, {}
     if outcars:
         for oc in outcars:
@@ -212,6 +250,15 @@ def atom_masses(symbols: list[str], species_order: list[str], override: dict, ou
                 for s, m in zip(species_order, pm):
                     table[s], source[s] = m, "OUTCAR POMASS"
                 break
+    if masses_source:
+        ms, label = source_masses(masses_source)
+        for s in species_order:
+            if s in ms:
+                table[s], source[s] = ms[s], label
+            elif label == "akitsushima md input":
+                if s not in ATOMIC_MASS:
+                    raise ValueError(f"no mass for {s} in {masses_source} or the standard table")
+                table[s], source[s] = ATOMIC_MASS[s], label + " (standard atomic weight)"
     for s in species_order:
         if s in override:
             table[s], source[s] = override[s], "YAML"

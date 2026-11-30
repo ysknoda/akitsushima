@@ -1301,13 +1301,14 @@ mdspec:
   temperature: auto          # K, or auto from temperature_source
   temperature_source: [md_output/thermo.log]
   masses: {}                 # optional override [amu]
+  # masses_source: md.yaml   # the md input (its md.masses) or a VASP OUTCAR (POMASS)
   dipole:
     model: point_charge      # auto | point_charge | born_tensor | external; auto:
                              # born.born_charges > the potential's charges > charges
     charges: {Mg: 2.0, O: -2.0}   # the potential's charges (Lewis-Catlow MgO)
   spectrum:
     max_lag_ps: auto         # a quarter of the run
-    window: hann             # hann | boxcar | none
+    window: hann             # hann | parzen (non-negative eps'') | boxcar | none
     zero_pad_factor: 4
     freq_unit: THz           # THz | cm-1 | meV
     freq_max: 30
@@ -1318,9 +1319,12 @@ mdspec:
   #   are computed with it (the MD cell itself up to 1000 atoms), or for a
   #   crystal give {unit_cell: POSCAR_unit, supercell: [3, 3, 3]}; external:
   #   {phonopy: qpoints.yaml | file: modes.npz | outcar: OUTCAR, unit_cell, supercell};
-  #   off: none
+  #   off: none.  basis: effective (with forces) reports the mode table and
+  #   mode spectra in the eigenbasis of the force-fitted D_eff; totals unchanged
   # forces: trajectory       # extxyz / lammps-dump forces; or {files: [forces.npy]}
-  # fit: {model: additive, terms: [{type: lorentz, f0: 12.0}], freq_range: [1.0, 30.0]}
+  # fit: {model: additive, terms: auto, use_component: all, freq_range: [1.0, 30.0]}
+  #   terms: auto starts from the mode table (or the eps'' peaks); or by hand,
+  #   terms: [{type: lorentz, f0: 12.0}]; use_component: iso | xx | yy | zz | all
   output:
     dir: mdspec_output
     prefix: mgo
