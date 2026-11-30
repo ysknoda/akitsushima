@@ -1,0 +1,41 @@
+# akitsushima mdspec on the synthetic harmonic crystal (ADR-0054 D5).
+#   python harmonic_crystal.py --rotate     (writes the files next to this one)
+#   akitsushima mdspec mdspec.yaml          (or --check for the diagnostics)
+# The exact static Delta eps is in exact.json.  Without --rotate every
+# estimator (mode, force) matches it.  With --rotate the given modes are wrong:
+# eps_static_mode (s_m normalised in the given basis) is biased, while
+# eps_static_force and eps_static_mode_effective_norm still match it.
+
+born:
+  epsilon_inf: 1.0           # rigid ions
+
+mdspec:
+  trajectory:
+    files: [XDATCAR]
+    timestep_fs: 1.0
+    frame_every: 1
+  temperature: 300.0
+  dipole:
+    model: point_charge
+    charges: {Mg: 2.0, O: -1.0}
+  modes:
+    file: modes.npz
+    unit_cell: POSCAR_unit
+    supercell: [2, 1, 1]
+    basis: effective         # needs forces; with --rotate the harmonic basis
+                             # shows a large cross share, the effective one none
+  forces: {files: [forces.npy]}
+  spectrum:
+    max_lag_ps: 4.0
+    window: parzen           # eps'' >= 0 (no side lobes)
+    freq_max: 16
+    estimator: mode
+  fit:
+    model: additive
+    terms: auto              # one Lorentz term per mode from the mode table
+    use_component: all       # xx, yy, zz and iso, each fitted separately
+    freq_range: [2.0, 16.0]
+  output:
+    dir: mdspec_output
+    prefix: harmonic
+    plot: true

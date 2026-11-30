@@ -53,7 +53,7 @@ def test_check_mean_temperature_vs_tebeg(small_crystal, tmp_path):
     cfg = _cfg(small_crystal, "auto")
     cfg["temperature_source"] = [str(tmp_path / "OUTCAR")]
     rep = chk.check(cfg, log=lambda *a: None)
-    item = next(x for x in rep["items"] if x["item"].startswith("mean T vs INCAR TEBEG"))
+    item = next(x for x in rep["items"] if x["item"].startswith("mean T vs the target"))
     assert item["status"] == "WARN" and item["value"] == pytest.approx(-0.8)
 
 

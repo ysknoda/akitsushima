@@ -31,6 +31,7 @@ SCHEMA = {
     "temperature": REQUIRED,
     "temperature_source": None,
     "masses": {},
+    "masses_source": None,  # OUTCAR (POMASS) or akitsushima md YAML (md.masses), ADR-0054 B8
     "dipole": {
         "model": REQUIRED,
         "charges": None,
@@ -79,6 +80,7 @@ MODES_SCHEMA = {
     "supercell": None,
     "map_tolerance": 0.6,
     "ir_share": 1.0e-4,
+    "basis": "harmonic",  # harmonic | effective (decomposition only, needs forces; ADR-0054 B2)
 }
 FORCES_SCHEMA = {
     "files": REQUIRED,
@@ -95,7 +97,7 @@ CHOICES = {
     ("trajectory", "mode"): {"concatenate", "independent"},
     ("dipole", "model"): {"point_charge", "born_tensor", "external"},
     ("dipole", "external_unit"): {"e*Angstrom", "Debye"},
-    ("spectrum", "window"): {"hann", "boxcar", "none"},
+    ("spectrum", "window"): {"hann", "parzen", "boxcar", "none"},
     ("spectrum", "freq_unit"): {"THz", "cm-1", "meV"},
     ("spectrum", "estimator"): {"auto", "mode", "fsum", "raw"},
     ("output", "dipole_cache"): {True, False},
@@ -318,7 +320,12 @@ def validate(raw: dict, base_dir: str | Path = ".") -> dict:
         fit = _merge(FIT_SCHEMA, cfg["fit"], "fit")
         if fit["model"] not in ("additive", "gervais_piriou"):
             raise ConfigError("fit.model must be 'additive' or 'gervais_piriou'")
-        lists = [fit["terms"]] + list(fit["candidates"] or [])
+        if fit["terms"] == "auto":  # ADR-0054 B7: from the mode table or the eps'' peaks
+            if fit["candidates"]:
+                raise ConfigError("fit.candidates cannot be combined with fit.terms: auto")
+            lists = []
+        else:
+            lists = [fit["terms"]] + list(fit["candidates"] or [])
         for terms in lists:
             if not isinstance(terms, list) or not terms:
                 raise ConfigError("fit.terms (and each candidate) must be a non-empty list")
@@ -329,8 +336,8 @@ def validate(raw: dict, base_dir: str | Path = ".") -> dict:
                     )
                 if fit["model"] == "gervais_piriou" and not {"f_to", "f_lo"} <= set(term):
                     raise ConfigError("gervais_piriou terms need f_to and f_lo initial values")
-        if fit["use_component"] not in ("iso", "xx", "yy", "zz"):
-            raise ConfigError("fit.use_component must be iso, xx, yy or zz")
+        if fit["use_component"] not in ("iso", "xx", "yy", "zz", "all"):
+            raise ConfigError("fit.use_component must be iso, xx, yy, zz or all")
         if fit["freq_range"] is not None:
             fr = fit["freq_range"]
             if not isinstance(fr, list) or len(fr) != 2:
@@ -348,6 +355,10 @@ def validate(raw: dict, base_dir: str | Path = ".") -> dict:
         str(k): _number(v, f"masses.{k}", minimum=0, strict=True)
         for k, v in (cfg["masses"] or {}).items()
     }
+    if cfg["masses_source"] is not None:
+        if not isinstance(cfg["masses_source"], str):
+            raise ConfigError("masses_source must be a path (OUTCAR or akitsushima md YAML)")
+        cfg["masses_source"] = _path(base, cfg["masses_source"])
     return cfg
 
 
@@ -381,6 +392,8 @@ def _modes(cfg: dict, base: Path) -> None:
     m["supercell"] = m["supercell"] or (born["supercell"] if born else None)
     m["map_tolerance"] = _number(m["map_tolerance"], "modes.map_tolerance", minimum=0, strict=True)
     m["ir_share"] = _number(m["ir_share"], "modes.ir_share", minimum=0, strict=True, maximum=1)
+    if m["basis"] not in ("harmonic", "effective"):
+        raise ConfigError(f"modes.basis must be harmonic or effective, got {m['basis']!r}")
     if m["unit_cell"] is None or m["supercell"] is None:
         raise ConfigError(
             "modes needs unit_cell and supercell (or a dipole.born block that has them)"
@@ -395,7 +408,12 @@ def _modes(cfg: dict, base: Path) -> None:
 def _forces(cfg: dict, base: Path) -> None:
     """Resolve the 'forces' block (force-based static Delta eps, ADR-0009)."""
     f = cfg["forces"]
+    m = cfg["modes"]
     if f is None:
+        if m is not None and m.get("basis") == "effective":
+            raise ConfigError(
+                "modes.basis: effective needs forces (the basis diagonalises D_eff, ADR-0054)"
+            )
         return
     if cfg["dipole"]["model"] == "external":
         raise ConfigError("forces cannot be used with dipole.model = external")

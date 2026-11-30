@@ -1,5 +1,5 @@
 ---
-status: accepted (plan agreed 2026-11-25); P1 done (ADR-0051, 0.4.0a1); P2 done (ADR-0052, 0.4.0a2); each later stage waits for the user's go-ahead
+status: accepted (plan agreed 2026-11-25); P1 done (ADR-0051, 0.4.0a1); P2 done (ADR-0052, 0.4.0a2); P3 done (ADR-0054, 0.4.0a5); each later stage waits for the user's go-ahead
 ---
 
 # Port of nozuchi into akitsushima: MD spectra (`mdspec`)
@@ -166,10 +166,13 @@ its own ADR (ADR-0051 onwards).
     |---|---|---|
     | P1 | equivalence port: `mdspec` with XDATCAR and external modes, nozuchi YAML converter, 138 tests, Tier 2a/3a equivalence; CONTEXT.md terms merged | 0.4.0a1 |
     | P2 | integration: in-house Gamma modes (decisions 5, 10), extxyz / lammps-dump readers, `md` velocities, `born:` and response models | 0.4.0a2 |
-    | P3 | nozuchi 0.3.0a1 items B1-B8 | 0.4.0a3 |
-    | P4 | VDOS and SED | 0.4.0a4 |
-    | P5 | Raman temperature shift | 0.4.0a5 |
-    | P6 | MD Raman (BPM alpha(t)) | 0.4.0a6 |
+    | P3 | nozuchi 0.3.0a1 items B1-B8 (ADR-0054) | 0.4.0a5 |
+    | P4 | VDOS and SED | 0.4.0a6 |
+    | P5 | Raman temperature shift | 0.4.0a7 |
+    | P6 | MD Raman (BPM alpha(t)) | 0.4.0a8 |
+
+    Versions renumbered 2026-11-30: 0.4.0a3 and 0.4.0a4 went to ADR-0053
+    (FIRE cell mass) and ADR-0048 (thermo labels), so P3-P6 shift by two.
 
     S3 of ADR-0046 (harmonic IR eps(omega), using the ported optics)
     comes after P1.  S4 and S5 fit between stages.  S2 waits (decision

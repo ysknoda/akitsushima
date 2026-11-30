@@ -20,6 +20,13 @@ harmonic-oscillator fit to the periodogram of Qdot_m over the whole run,
 gamma = FWHM (Hz) for weak damping, lifetime 1 / (2 pi gamma).  The
 periodogram resolves df = 1 / T_run; a fitted gamma below 2 df is
 flagged as unresolved (an upper bound).
+
+Effective basis (ADR-0054 B2, ``modes.basis: effective``).  With the
+force-fitted D_eff = U Lambda U^T over the kept modes, the same estimator
+total p K p^T (K the masked correlation matrix of the amplitudes) is
+written as p' K' p'^T with p' = p U and K' = U^T K U, and decomposed per
+effective mode n in that basis.  The total is unchanged by construction;
+only the attribution to modes changes.
 """
 
 from __future__ import annotations
@@ -63,11 +70,88 @@ def mode_correlations(qd, pm, sm, groups, max_lag):
     return split, diag
 
 
-def mode_spectra(qd, pm, sm, groups, dt_s, max_lag, window, nfft, pref, fdt_transform):
-    """(re, im) of the split and the diagonal-only decomposition, each (nfreq, n_modes, 3)."""
-    split, diag = mode_correlations(qd, pm, sm, groups, max_lag)
-    _, sr, si = fdt_transform(split, dt_s, window, nfft)
-    _, dr, di = fdt_transform(diag, dt_s, window, nfft)
+def mode_correlations_basis(qd, pm, sm, groups, u, max_lag):
+    """As mode_correlations, decomposed in the basis u (n_modes x n_modes, orthogonal).
+
+    The masked matrix K (degenerate partners' cross terms zeroed, as in the
+    estimator) is rotated, K' = u^T K u, and with p' = p u:
+      split_n,a = p'_an sum_n' p'_an' K'_nn',   diag_n,a = p'_an^2 K'_nn.
+    The mask is applied in the frequency domain per degenerate set g:
+      (u^T K u p'^T)_na  = Re(conj(b_n) X_a) - sum_g [Re(conj(sum_i u_in a_i) sum_j p_aj a_j)
+                                                      - sum_i u_in p_ai |a_i|^2]
+      K'_nn              = |b_n|^2 - sum_g [|sum_i u_in a_i|^2 - sum_i u_in^2 |a_i|^2]
+    (a = FFT of the amplitudes, b = a u, X = a p^T; i, j in g).  u = identity
+    reproduces mode_correlations.
+
+    The s_m scaling is carried by the weights, p -> p S^1/2, and the
+    unscaled coordinates are rotated, Q' = u^T Q: a harmonic crystal's true
+    normal coordinates are uncorrelated whatever their energies, whereas
+    u^T S^1/2 Q is not when the s_m differ (found on the rotated-mode test,
+    cross share 0.27 instead of 0).  The total p S^1/2 K S^1/2 p^T is the
+    same either way.
+    """
+    n = len(qd)
+    nfft = next_fast_len(2 * n)
+    pm = pm * np.sqrt(sm)[None, :]
+    amp = qd
+    fa = rfft(amp, n=nfft, axis=0)  # (nf, n_modes)
+    fx = fa @ pm.T  # (nf, 3)
+    fb = fa @ u  # (nf, n_modes): amplitudes in the new basis
+    pe = pm @ u  # (3, n_modes)
+    cross = (np.conj(fb)[:, :, None] * fx[:, None, :]).real  # (nf, n_modes, 3)
+    auto = np.abs(fb) ** 2  # (nf, n_modes)
+    a2 = np.abs(fa) ** 2
+    for g in groups:
+        g = np.asarray(g)
+        fg = fa[:, g] @ u[g, :]  # (nf, n_modes): sum_i u_in a_i
+        xg = fa[:, g] @ pm[:, g].T  # (nf, 3): sum_j p_aj a_j
+        cross -= (np.conj(fg)[:, :, None] * xg[:, None, :]).real
+        cross += np.einsum("fi,in,ai->fna", a2[:, g], u[g, :], pm[:, g])
+        auto -= np.abs(fg) ** 2 - a2[:, g] @ (u[g, :] ** 2)
+    norm = (n - np.arange(max_lag + 1)).astype(float)
+    kc = irfft(cross, n=nfft, axis=0)[: max_lag + 1] / norm[:, None, None]
+    ka = irfft(auto, n=nfft, axis=0)[: max_lag + 1] / norm[:, None]
+    split = kc * pe.T[None]
+    diag = ka[:, :, None] * (pe.T**2)[None]
+    return split, diag
+
+
+def split_static(qd, pm, sm, groups, u=None):
+    """Lag-0 split and diagonal-only decompositions (n_modes, 3), in the basis u (default: identity).
+
+    Equal to the lag-0 values of mode_correlations(_basis) up to round-off;
+    used for the block errors of the mode-table Delta eps (ADR-0054 B3).
+    """
+    if u is None:
+        amp = qd * np.sqrt(sm)[None, :]
+    else:  # as mode_correlations_basis: the scaling goes into the weights
+        pm, amp = pm * np.sqrt(sm)[None, :], qd
+    k = amp.T @ amp / len(amp)
+    for g in groups:
+        g = np.asarray(g)
+        k[np.ix_(g, g)] = np.diag(np.diag(k)[g])
+    if u is None:
+        u = np.eye(len(k))
+    pe = pm @ u
+    kp = u.T @ k @ u
+    split = pe.T * (kp @ pe.T)
+    diag = pe.T**2 * np.diag(kp)[:, None]
+    return split, diag
+
+
+def mode_spectra(
+    qd, pm, sm, groups, dt_s, max_lag, window, nfft, pref, fdt_transform, basis=None
+):
+    """(re, im) of the split and the diagonal-only decomposition, each (nfreq, n_modes, 3).
+
+    ``basis`` (an orthogonal matrix) decomposes in the effective basis (ADR-0054 B2)."""
+    if basis is None:
+        split, diag = mode_correlations(qd, pm, sm, groups, max_lag)
+    else:
+        split, diag = mode_correlations_basis(qd, pm, sm, groups, basis, max_lag)
+    n = len(qd)
+    _, sr, si = fdt_transform(split, dt_s, window, nfft, n_series=n)
+    _, dr, di = fdt_transform(diag, dt_s, window, nfft, n_series=n)
     return {
         "re": sr * pref,
         "im": si * pref,
@@ -177,33 +261,54 @@ def table(
     lines: list[list[dict]],
     d_eps: list[np.ndarray],
     d_eps_diag: list[np.ndarray],
+    d_eps_block_err: np.ndarray | None = None,
 ) -> list[dict]:
-    """One row per kept mode, averaged over runs (THz), with the run-to-run scatter of the width."""
+    """One row per kept mode, averaged over runs (THz), with errors (ADR-0054 B3).
+
+    Errors: with several runs the run-to-run standard error of Delta eps and
+    of the peak frequency; with one run the block error of Delta eps
+    (``d_eps_block_err``) and the line-fit error of the peak frequency.
+    """
     rows = []
+    n_runs = len(mode_infos)
     n = len(mode_infos[0]["freq_harmonic"])
     for m in range(n):
         lm = [ln[m] for ln in lines]
         fp = [x["f_peak"] for x in lm if x["f_peak"] is not None]
         fw = [x["fwhm"] for x in lm if x["fwhm"] is not None]
-        rows.append(
-            {
-                "index": int(mode_infos[0]["index"][m]),
-                "freq_harmonic": mode_infos[0]["freq_harmonic"][m],
-                "freq_effective": float(np.mean([mi["freq_effective"][m] for mi in mode_infos])),
-                "freq_peak": float(np.mean(fp)) / 1e12 if fp else None,
-                "linewidth_fwhm": float(np.mean(fw)) / 1e12 if fw else None,
-                "linewidth_scatter": float(np.std(fw, ddof=1)) / 1e12 if len(fw) > 1 else None,
-                "linewidth_fit_err": (
-                    float(np.sqrt(np.mean([x["fwhm_err"] ** 2 for x in lm if x.get("fwhm_err")])))
-                    / 1e12
-                    / np.sqrt(len(fw))
-                    if any(x.get("fwhm_err") for x in lm)
-                    else None
-                ),
-                "lifetime_ps": float(1e12 / (2 * np.pi * np.mean(fw))) if fw else None,
-                "resolved": all(x["resolved"] for x in lm if x["resolved"] is not None),
-                "d_eps": np.mean([d[m] for d in d_eps], axis=0).tolist(),
-                "d_eps_diag_only": np.mean([d[m] for d in d_eps_diag], axis=0).tolist(),
-            }
-        )
+        de = np.array([d[m] for d in d_eps])
+        if n_runs > 1:
+            de_err = (de.std(axis=0, ddof=1) / np.sqrt(n_runs)).tolist()
+            fp_err = float(np.std(fp, ddof=1) / np.sqrt(len(fp))) / 1e12 if len(fp) > 1 else None
+        else:
+            de_err = d_eps_block_err[m].tolist() if d_eps_block_err is not None else None
+            fp_err = lm[0].get("f_peak_err")
+            fp_err = fp_err / 1e12 if fp_err is not None else None
+        row = {
+            "index": int(mode_infos[0]["index"][m]),
+            "freq_harmonic": mode_infos[0]["freq_harmonic"][m],
+            "freq_effective": float(np.mean([mi["freq_effective"][m] for mi in mode_infos])),
+            "freq_peak": float(np.mean(fp)) / 1e12 if fp else None,
+            "freq_peak_err": fp_err,
+            "linewidth_fwhm": float(np.mean(fw)) / 1e12 if fw else None,
+            "linewidth_scatter": float(np.std(fw, ddof=1)) / 1e12 if len(fw) > 1 else None,
+            "linewidth_fit_err": (
+                float(np.sqrt(np.mean([x["fwhm_err"] ** 2 for x in lm if x.get("fwhm_err")])))
+                / 1e12
+                / np.sqrt(len(fw))
+                if any(x.get("fwhm_err") for x in lm)
+                else None
+            ),
+            "lifetime_ps": float(1e12 / (2 * np.pi * np.mean(fw))) if fw else None,
+            "resolved": all(x["resolved"] for x in lm if x["resolved"] is not None),
+            "d_eps": de.mean(axis=0).tolist(),
+            "d_eps_err": de_err,
+            "d_eps_diag_only": np.mean([d[m] for d in d_eps_diag], axis=0).tolist(),
+        }
+        mi0 = mode_infos[0]
+        if "freq_force" in mi0:  # effective basis (ADR-0054 B2)
+            row["freq_force"] = mi0["freq_force"][m]
+            row["harmonic_index"] = mi0["harmonic_index"][m]
+            row["harmonic_overlap"] = mi0["harmonic_overlap"][m]
+        rows.append(row)
     return rows

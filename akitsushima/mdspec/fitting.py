@@ -23,6 +23,7 @@ TERMS = {
     "drude": (("fp", "gamma"), (1.0, 1.0), (0.0, 1e-6), (np.inf, np.inf)),
 }  # fmt: skip
 GP_PARAMS = ("f_to", "g_to", "f_lo", "g_lo")
+BOUND_TOL = 1e-5  # relative distance to a bound counted as "at the bound" (ADR-0054 B7)
 
 
 def term_value(kind: str, p, f: np.ndarray) -> np.ndarray:
@@ -139,6 +140,13 @@ def fit(f_thz, eps_re, eps_im, eps_inf, model, terms, sigma_re=None, sigma_im=No
     except np.linalg.LinAlgError:
         err = np.full(k, np.nan)
         corr = np.full((k, k), np.nan)
+    # parameters at a bound: the curvature error is meaningless there (ADR-0054 B7).
+    # The trust-region solver keeps iterates strictly inside, so "at" means within
+    # BOUND_TOL (relative) of the bound or within one standard error of it
+    # (a Debye curve fitted with Cole-Cole ends at alpha = 1 - 1.1e-6).
+    tol = np.maximum(BOUND_TOL * np.maximum(1.0, np.abs(sol.x)), np.nan_to_num(err))
+    at = (sol.active_mask != 0) | (sol.x - lo <= tol) | (np.isfinite(hi) & (hi - sol.x <= tol))
+    err = np.where(at, np.nan, err)
     bic = chi2 + k * np.log(n) if weighted else n * np.log(chi2 / n) + k * np.log(n)
     m = model_eps(model, kinds, sol.x, eps_inf, f_thz)
     return {
@@ -153,6 +161,7 @@ def fit(f_thz, eps_re, eps_im, eps_inf, model, terms, sigma_re=None, sigma_im=No
         "weighted": bool(weighted),
         "bic": float(bic),
         "converged": bool(sol.success),
+        "at_bound": [nm for nm, a in zip(names, at) if a],
         "static": float(model_eps(model, kinds, sol.x, eps_inf, np.array([0.0])).real[0]),
         "fit_re": m.real,
         "fit_im": -m.imag,
@@ -167,3 +176,88 @@ def fit_with_candidates(f_thz, eps_re, eps_im, eps_inf, fit_cfg, sigma_re=None, 
     ]
     best = min(results, key=lambda r: r["bic"])
     return best, results
+
+
+# ---------------------------------------------------------------- fit.terms: auto (ADR-0054 B7)
+
+AUTO_SHARE = 0.01  # a mode enters with at least this share of the component's Delta eps
+AUTO_GAMMA = 0.05  # linewidth start, as a fraction of f0, when the line is not resolved
+
+
+def _half_width(f, y, i):
+    """FWHM of the peak of y at index i (linear crossing of half height), or None."""
+    half = y[i] / 2
+    lo, hi = i, i
+    while lo > 0 and y[lo] > half:
+        lo -= 1
+    while hi < len(y) - 1 and y[hi] > half:
+        hi += 1
+    if y[lo] > half or y[hi] > half:
+        return None
+    return float(f[hi] - f[lo])
+
+
+def _merge_close(terms):
+    """Merge Lorentz starts closer than their larger width (a fit cannot separate them;
+    degenerate partners land here): Delta eps added, f0 and gamma Delta-eps weighted."""
+    out = []
+    for t in sorted(terms, key=lambda t: t["f0"]):
+        if out and abs(t["f0"] - out[-1]["f0"]) < max(t["gamma"], out[-1]["gamma"]):
+            a, d = out[-1], t["delta"] + out[-1]["delta"]
+            a["f0"] = (a["f0"] * a["delta"] + t["f0"] * t["delta"]) / d
+            a["gamma"] = (a["gamma"] * a["delta"] + t["gamma"] * t["delta"]) / d
+            a["delta"] = d
+        else:
+            out.append(dict(t))
+    return out
+
+
+def auto_terms(model, comp, f_thz, eps_re, eps_im, mode_table=None, peak_fn=None):
+    """Starting terms for fit.terms: auto on one component (ADR-0054 B7).
+
+    additive: one Lorentz term per mode carrying at least AUTO_SHARE of the
+      component's Delta eps (mode table: peak frequency, linewidth when
+      resolved else AUTO_GAMMA f0, Delta eps); without a mode table one per
+      eps'' peak (width from the half-height crossings).
+    gervais_piriou: f_TO from the eps'' peaks and f_LO from the loss-function
+      peaks; refused when their numbers differ.
+    comp is 0, 1, 2 (xx, yy, zz) or None (iso); eps_re / eps_im are the
+    component's curves on f_thz.
+    """
+    if model == "gervais_piriou":
+        loss = eps_im / np.maximum(eps_re**2 + eps_im**2, 1e-300)
+        pos = f_thz > 0
+        to = peak_fn(f_thz[pos], eps_im[pos])
+        lo = peak_fn(f_thz[pos], loss[pos])
+        if not to or len(to) != len(lo):
+            raise ValueError(
+                f"fit.terms auto (gervais_piriou): {len(to)} eps'' peaks (TO) but {len(lo)} "
+                "loss peaks (LO); give the terms by hand"
+            )
+        return [{"f_to": float(a), "f_lo": float(b)} for a, b in zip(sorted(to), sorted(lo))]
+    terms = []
+    if mode_table:
+        d = np.array([r["d_eps"] for r in mode_table], float)
+        d = d.mean(axis=1) if comp is None else d[:, comp]
+        total = d[d > 0].sum()
+        for r, dm in zip(mode_table, d):
+            if not total > 0 or dm < AUTO_SHARE * total:
+                continue
+            f0 = r["freq_peak"] if r["freq_peak"] is not None else r["freq_effective"]
+            if not f0 or f0 <= 0:
+                continue
+            g = r["linewidth_fwhm"] if r["resolved"] and r["linewidth_fwhm"] else AUTO_GAMMA * f0
+            terms.append({"type": "lorentz", "delta": float(dm), "f0": float(f0), "gamma": float(g)})
+    else:
+        pos = np.flatnonzero(f_thz > 0)
+        for fp in peak_fn(f_thz[pos], eps_im[pos]):
+            i = pos[int(np.argmin(np.abs(f_thz[pos] - fp)))]
+            g = _half_width(f_thz, eps_im, i) or AUTO_GAMMA * fp
+            terms.append(
+                {"type": "lorentz", "delta": float(max(eps_im[i] * g / fp, 1e-3)),
+                 "f0": float(fp), "gamma": float(g)}
+            )  # fmt: skip
+    terms = _merge_close(terms)
+    if not terms:
+        raise ValueError("fit.terms auto found no mode or eps'' peak to start from")
+    return terms
