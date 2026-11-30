@@ -195,6 +195,13 @@
 > same mass-weighted VDOS (modes per THz) instead of a clipped transform of
 > the VACF in arbitrary units.
 >
+> 0.4.0a7 (ADR-0056): `md` with `ensemble: nve` honours
+> `velocity_rescale_steps` (it was accepted and silently ignored): the
+> velocities are rescaled to `temperature` after each of the first steps,
+> as in NVT / NPT, so a run started from a minimum begins production near
+> `temperature` instead of about half of it.  The default 0 changes
+> nothing.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that

@@ -370,7 +370,18 @@ md:
                                    # timestep note for the measured
                                    # drift-vs-dt table
   n_steps:      10000
-  equil_steps:  0
+  equil_steps:  0                  # steps before production (not written)
+  velocity_rescale_steps: 0        # <= equil_steps: rescale v to temperature
+                                   # after each of these steps (ADR-0056).
+                                   # From a minimum, equipartition halves T:
+                                   # e.g. 2000 / 2000 starts production near
+                                   # `temperature` instead of T/2.  The
+                                   # production T is set by E_pot at the
+                                   # release; a small, nearly harmonic cell
+                                   # keeps the in-phase oscillation of the
+                                   # start for ps (64-atom Si at 0.5 ps:
+                                   # 247-321 K for 300 K), so equilibrate
+                                   # longer there or check T_mean
   traj_every:   10
   traj_format:  xdatcar            # xdatcar | extxyz | lammps-dump
   thermo_every: 50
