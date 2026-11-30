@@ -104,6 +104,7 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
     """VDOS (and SED) of the configured trajectory; writes the output files
     and returns the summary entries {'vdos': ..., 'sed': ...}."""
     tr, vc, sc = cfg["trajectory"], cfg["vdos"], cfg["sed"]
+    rc = cfg.get("raman")
     files, species = tr["files"], tr["species"]
     header = read_header(files[0], species)
     symbols, n_atoms = header.symbols, header.n_atoms
@@ -199,6 +200,16 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
         P = sed_setup["P"]
         site_idx = [np.flatnonzero(site == b) for b in range(n_sites)]
 
+    welch_r = rctx = None
+    if rc is not None:  # Raman-active Gamma modes (ADR-0057)
+        from . import raman_md as rm
+
+        fm, lat_m = mean_positions(cfg, header, int(rc["map_frames"]))
+        rctx = rm.setup(rc, symbols, m, fm, lat_m, log)
+        n_r = vd.segment_length(n_min, dt, rc["segment_ps"])
+        corr_r = vd.fd_response(n_r, dt) if fd else None
+        welch_r = vd.Welch(n_r, rm.reducer(rctx), rc["window"], corr_r)
+
     msum = m.sum()
     ke_sum, ke_n = 0.0, 0
     for grp in groups:
@@ -223,9 +234,13 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
                     axis=2,
                 )
                 welch_s.push(a)
+            if welch_r is not None:
+                welch_r.push(rm.channels(rctx, v))
         welch_v.end_run()
         if welch_s is not None:
             welch_s.end_run()
+        if welch_r is not None:
+            welch_r.end_run()
 
     n_dof = 3 * n_atoms - 3
     f, d, e = welch_v.result(dt)
@@ -417,6 +432,52 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
             None if hq is None else hq / per_thz,
         )
 
+    if welch_r is not None:
+        fr_, dr, er = welch_r.result(dt)
+        rres, ry, _ = rm.results(rctx, fr_, dr, er, kt, dt, welch_r.n, rc["window"],
+                                   rc["prominence"])
+        rres.update(
+            temperature_K=t_spec,
+            segment_ps=welch_r.n * dt * 1e-3,
+            n_segments=welch_r.n_seg,
+            resolution=(fr_[1] - fr_[0]) / per_thz,
+            freq_unit=unit,
+        )
+        names = ["proxy_q0_sed"] if rres["proxy"] else [f"set{r['set']}" for r in rres["sets"]]
+        np.savetxt(
+            f"{prefix}_raman_modes.dat",
+            np.column_stack([fr_ / per_thz, ry * per_thz]),
+            header=f"freq_{unit} " + " ".join(names)
+            + f"  (modes per {unit}; Gamma-set densities, area = degeneracy"
+            + ("; q = 0 SED proxy, not Raman-weighted)" if rres["proxy"] else ")"),
+            fmt="%.10e",
+        )
+        rows = [
+            [r["set"], r.get("harmonic_THz") or np.nan, r.get("degeneracy") or np.nan,
+             {True: 1.0, False: 0.0, None: np.nan}[r.get("raman_active")],
+             *(np.nan if r.get(k) is None else r[k] for k in
+               ("f0", "f0_err", "fwhm", "fwhm_err", "tau_ps", "area")),
+             float(bool(r.get("resolution_limited")))]
+            for r in rres["sets"]
+        ]
+        np.savetxt(
+            f"{prefix}_raman_peaks.dat",
+            np.array(rows) if rows else np.zeros((0, 11)),
+            header="set harmonic_THz degeneracy raman_active f0_THz f0_err fwhm_THz fwhm_err "
+            f"tau_ps area resolution_limited  (T = {t_spec:.1f} K"
+            + ("; q = 0 SED proxy" if rres["proxy"] else "") + ")",
+            fmt="%.8g",
+        )
+        act = [r for r in rres["sets"] if r.get("raman_active") and r.get("f0") is not None]
+        log(
+            f"[raman] {rres['n_segments']} segments of {rres['segment_ps']:.3g} ps; "
+            + ("q = 0 SED proxy, " if rres["proxy"] else "")
+            + ", ".join(f"{r['f0'] / per_thz:.4g} {unit} (FWHM {r['fwhm'] / per_thz:.3g})"
+                        for r in (act or [r for r in rres["sets"] if r.get("f0") is not None]))
+        )
+        out["raman"] = rres
+        plot_data["raman"] = (fr_ / per_thz, ry * per_thz, rres)
+
     from ..utils.optional_matplotlib import have_matplotlib
 
     if cfg["output"]["plot"] and have_matplotlib():
@@ -430,4 +491,8 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
         plot_vdos(Path(f"{prefix}_vdos.png"), *plot_data["vdos"], unit, fmax)
         if "sed" in plot_data:
             plot_sed(Path(f"{prefix}_sed.png"), *plot_data["sed"], unit, fmax)
+        if "raman" in plot_data:
+            from .output import plot_raman
+
+            plot_raman(Path(f"{prefix}_raman.png"), *plot_data["raman"], unit, per_thz)
     return out

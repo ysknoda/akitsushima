@@ -6,6 +6,7 @@ ported from nozuchi 0.2.0a2).
     akitsushima mdspec input.yaml                    # the analysis
     akitsushima mdspec input.yaml --check            # run diagnostics
     akitsushima mdspec nozuchi.yaml --convert-nozuchi > input.yaml
+    akitsushima mdspec --raman-shift t100/x_results.json t300/x_results.json  # ADR-0057
 """
 
 from pathlib import Path
@@ -22,6 +23,17 @@ def cmd_mdspec(args) -> int:
     from .. import __version__
     from ..mdspec import run, yaml_io
 
+    if getattr(args, "raman_shift", None):  # ADR-0057
+        from ..mdspec import raman_shift
+
+        if args.yaml:
+            raise SystemExit("mdspec --raman-shift takes results JSON files, not an input YAML")
+        quiet = getattr(args, "quiet", False)
+        raman_shift.run(args.raman_shift, args.out, args.prefix,
+                        log=(lambda *_: None) if quiet else print)
+        return 0
+    if not args.yaml:
+        raise SystemExit("mdspec: give an input YAML (or --raman-shift RESULTS.json ...)")
     if getattr(args, "convert_nozuchi", False):
         print(yaml_io.convert_file(args.yaml), end="")
         return 0

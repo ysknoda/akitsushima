@@ -184,6 +184,58 @@ def _commensurate_mesh(supercell) -> np.ndarray:
     return np.array(out)
 
 
+def _raman_modes(raw: dict, base: Path, pot, log) -> None:
+    """Gamma frequencies and eigenvectors of the raman unit cell with the
+    potential (ADR-0057), written as <prefix>_raman_modes.npz and the relaxed
+    cell <prefix>_raman_unit.vasp; raman.modes_file / unit_cell then point
+    to them.  Skipped when given, without a potential, or for an alloy on a
+    reference lattice (the q = 0 SED proxy needs no eigenvectors)."""
+    rb = raw.get("raman")
+    if rb is True:
+        rb = raw["raman"] = {}
+    if not isinstance(rb, dict) or rb.get("modes_file") or pot is None:
+        return
+    from . import sed as sd
+    from .dipole import mean_positions as _mean
+
+    pre = copy.deepcopy(raw)
+    pre.update(dielectric=False, modes=None, forces=None, fit=None, sed=None)
+    pre.pop("dipole", None)
+    pre.pop("epsilon_inf", None)
+    if isinstance(pre.get("vdos"), dict):
+        pre["vdos"] = {k: v for k, v in pre["vdos"].items() if k != "harmonic_file"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pre = validate(pre, base)
+    rc = pre["raman"]
+    header = read_header(pre["trajectory"]["files"][0], pre["trajectory"]["species"])
+    masses, _, _ = ch.run_masses(pre, header)
+    symbols = header.symbols
+    lat_u0, sym_u, frac_u = ch.read_poscar(rc["unit_cell"])
+    frac_mean, lattice = _mean(pre, header, int(rc["map_frames"]))
+    Sm = sd._smatrix(rc["supercell"])
+    site, _ = sd.map_cells(frac_mean, lattice, frac_u, lat_u0, Sm, rc["map_tolerance"])
+    if any(symbols[i] != sym_u[site[i]] for i in range(len(symbols))):
+        return  # alloy: the q = 0 SED proxy (raman_md.setup says so)
+    lat_u = np.linalg.inv(Sm) @ lattice
+    mass_of = {s: m for s, m in zip(symbols, masses)}
+    cell_m = np.array([mass_of[s] for s in sym_u])
+    out_dir = Path(pre["output"]["dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = pre["output"]["prefix"]
+    log(f"[raman] Gamma modes of {rc['unit_cell']} at the MD cell's mean lattice with the "
+        "potential (relaxed at fixed cell)")
+    f, e, pos = gamma_modes(lat_u, frac_u @ lat_u, list(sym_u), cell_m, pot[0], pot[1], True,
+                            str(out_dir / f"{prefix}_raman_relax"), log)
+    from ..io.poscar import write_poscar
+
+    npz = out_dir / f"{prefix}_raman_modes.npz"
+    unit = out_dir / f"{prefix}_raman_unit.vasp"
+    np.savez(npz, frequencies_THz=f, eigenvectors=e)
+    write_poscar(str(unit), lat_u, pos, list(sym_u), title="mdspec raman Gamma-mode cell")
+    raw["raman"] = dict(rb, modes_file=str(npz), unit_cell=str(unit))
+
+
 def _harmonic_reference(raw: dict, base: Path, pot, log) -> None:
     """Harmonic frequencies of the same potential for the VDOS overlay and the
     SED comparison (ADR-0050 decisions 12, 14; ADR-0055).
@@ -310,6 +362,7 @@ def prepare(cfg: dict, base, log=print) -> dict:
     raw = to_internal(cfg)
     pot = _potential(cfg)
     _harmonic_reference(raw, base, pot, log)  # ADR-0055: VDOS overlay, SED dispersion
+    _raman_modes(raw, base, pot, log)  # ADR-0057: Gamma modes of the raman unit cell
     if raw.get("dielectric", True) is False:  # VDOS / SED only
         if raw.get("dipole") == {}:
             raw.pop("dipole")

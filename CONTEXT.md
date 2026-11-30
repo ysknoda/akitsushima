@@ -343,6 +343,16 @@ Resolution-limited: the fitted FWHM is within 2 sigma of zero, so no
 lifetime is given (widths below one bin can still be measured). Unresolved: more than one harmonic branch lies under
 the peak, so its width is not a linewidth.
 
+**Gamma-set density** (mdspec raman):
+The power spectrum of the Gamma normal-coordinate velocities of one
+degenerate set, over kT: modes per frequency, area = degeneracy. Its peak
+is the mode's frequency and width at the run's temperature.
+_Avoid_: Raman spectrum (no Raman tensor weighs it; that is P6)
+
+**q = 0 SED proxy** (mdspec raman):
+The SED at q = 0 that stands in for the Gamma-set densities of an alloy,
+whose eigenvectors are not defined; labelled not Raman-weighted.
+
 **KK check**:
 eps' rebuilt from eps'' by Kramers-Kronig and compared with the direct
 FDT eps'; a consistency diagnostic only.

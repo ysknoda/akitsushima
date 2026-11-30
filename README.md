@@ -202,6 +202,14 @@
 > `temperature` instead of about half of it.  The default 0 changes
 > nothing.
 >
+> 0.4.0a8 (ADR-0057): `mdspec` follows the Raman-active Gamma modes with
+> temperature.  A `raman:` block projects the MD velocities on the Gamma
+> modes of the unit cell (computed with the potential; activity from the
+> characters) and fits each set's peak at the run's temperature;
+> `akitsushima mdspec --raman-shift a.json b.json ...` collects several
+> temperatures into f0(T) and FWHM(T) with classical polynomial fits.  An
+> alloy gets the q = 0 SED as a proxy, labelled not Raman-weighted.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -673,8 +681,8 @@ Gervais-Piriou) and a Kramers-Kronig check.  `--check` diagnoses the runs
 (equilibration, drift, statistics) and exits 1 on any WARN.  Relative
 paths are read against the YAML file's directory.  Validated in nozuchi
 (Tier 2a / 3a within 1.5 % of a force-based reference); the port
-reproduces nozuchi 0.2.0a2 on those inputs (ADR-0051).  The Raman
-temperature shift and the MD Raman spectrum follow (ADR-0050 stages P5-P6).
+reproduces nozuchi 0.2.0a2 on those inputs (ADR-0051).  The MD Raman
+spectrum follows (ADR-0050 stage P6).
 
 Since 0.4.0a2 (ADR-0052): trajectories may be XDATCAR, extxyz or LAMMPS
 dump (detected from the file; atoms of one species must be contiguous, as
@@ -745,6 +753,41 @@ more than one harmonic branch `unresolved`.  The force constants of the
 reference are taken on the MD supercell, so the harmonic frequencies are
 exactly those of the MD cell.  A synthetic harmonic Si example with the
 exact answer is docs/examples/mdspec/harmonic_si.py with vdos_sed.yaml.
+
+### MD spectra: Raman-active modes against temperature (ADR-0057)
+
+```yaml
+potential: {...}              # the Gamma modes of the unit cell are computed with it
+mdspec:
+  dielectric: false
+  trajectory: {files: [t300/traj_nve.extxyz], timestep_fs: 1.0, frame_every: 5}
+  raman: {unit_cell: POSCAR_unit, supercell: [4, 4, 4]}
+  output: {dir: t300_out, prefix: si}
+```
+
+The velocities are projected on the mass-weighted Gamma eigenvectors of the
+unit cell, tiled onto the MD cell (Qdot_m = sum_k sqrt(m_k) e_m . v_k /
+sqrt(N_c)), and each degenerate set's power spectrum (modes per frequency,
+area = degeneracy) is fitted with the window-aware damped line of the SED
+(ADR-0055): f0, FWHM and lifetime at the temperature of the run
+(`<prefix>_raman_peaks.dat`, `<prefix>_raman_modes.dat`, `raman` in the
+JSON).  The Raman-active sets come from the characters of the eigenvectors
+(ADR-0049; spglib), so the folded modes of a conventional cell are
+inactive; without spglib every optical set is fitted.  No Raman tensor
+weighs the spectra.  Run one MD per temperature, then
+
+```bash
+akitsushima mdspec --raman-shift t100_out/si_results.json t300_out/si_results.json t500_out/si_results.json --out shift
+```
+
+fits f0(T) = f(0) + a T + b T^2 and FWHM(T) = c T + d T^2 (the classical
+limits of the three- and four-phonon terms; no quantum correction) and
+compares f(0) with the harmonic frequency.  For an alloy (atoms not of the
+unit cell's species) the q = 0 SED stands in, labelled `proxy` and not
+Raman-weighted, and the FWHM fit keeps a constant (disorder broadening).
+Tersoff Si, 64 atoms, 104-448 K: the F2g mode softens from 16.053 to
+15.986 THz and broadens from 0.003 to 0.010 THz; f(0) = 16.080 +- 0.017 THz
+against the harmonic 16.069 THz.
 
 ### NEMD and the decomposition of kappa (ADR-0020)
 

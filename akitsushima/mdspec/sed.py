@@ -149,7 +149,9 @@ def phases(q, cell) -> np.ndarray:
     return np.exp(2j * np.pi * (np.asarray(q, float) @ np.asarray(cell, float).T))
 
 
-def fit_peaks(f, y, err, dt_fs, n_frames, window, n_max, prominence=DEFAULT_PROMINENCE):
+def fit_peaks(
+    f, y, err, dt_fs, n_frames, window, n_max, prominence=DEFAULT_PROMINENCE, band=None
+):
     """Damped-line fits of the peaks of one spectrum (see vdos.lines_density).
 
     f, y, err: bin frequencies 0..f_N [THz], density and its error.  At most
@@ -166,11 +168,15 @@ def fit_peaks(f, y, err, dt_fs, n_frames, window, n_max, prominence=DEFAULT_PROM
 
     u = vd.lag_product(vd.taper(window, n_frames))
     df = f[1] - f[0]
-    ymax = float(np.max(y[LOW_BINS:])) if len(y) > LOW_BINS else 0.0
+    # band (lo, hi) [THz]: search and fit only there (ADR-0057: one Raman set)
+    inband = np.arange(len(f)) >= LOW_BINS
+    if band is not None:
+        inband &= (f >= band[0]) & (f <= band[1])
+    ymax = float(np.max(y[inband])) if inband.any() else 0.0
     if ymax <= 0:
         return []
     idx, props = find_peaks(y, prominence=prominence * ymax)
-    keep = idx >= LOW_BINS
+    keep = inband[idx]
     idx, prom = idx[keep], props["prominences"][keep]
     if not len(idx):
         return []
@@ -187,7 +193,7 @@ def fit_peaks(f, y, err, dt_fs, n_frames, window, n_max, prominence=DEFAULT_PROM
         [f[idx] + span, np.full(len(idx), 0.5 * f[-1]), np.full(len(idx), np.inf)]
     )
     x0 = np.clip(x0, lo + 1e-12, np.where(np.isfinite(hi), hi - 1e-12, x0 * 10 + 1))
-    sel = np.arange(LOW_BINS, len(f))
+    sel = np.flatnonzero(inband)
     floor = 1e-3 * ymax
     e = np.where(np.isfinite(err), err, y)
     k = len(idx)
