@@ -268,3 +268,41 @@ def plot_sed(
            title="SED (circles: fitted peaks; red bars: harmonic)")
     fig.savefig(path, dpi=150)
     plt.close(fig)
+
+
+def plot_raman(path: Path, freq, dens, res: dict, unit: str, per_thz: float) -> None:
+    """Gamma-set densities of the Raman-active sets (all optical sets when the
+    activity is unknown; the q = 0 SED for the proxy), fitted f0 dashed."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    sets = res["sets"]
+    if res["proxy"]:
+        show = [(0, "q = 0 SED (proxy, not Raman-weighted)")]
+        marks = [r["f0"] / per_thz for r in sets if r.get("f0") is not None]
+    else:
+        act = [j for j, r in enumerate(sets) if r.get("raman_active")]
+        pick = act if act else [j for j, r in enumerate(sets) if r.get("raman_active") is None]
+        show = [
+            (j, (f"set {sets[j]['set']} (x{sets[j]['degeneracy']}, harmonic "
+                 f"{sets[j]['harmonic_THz'] / per_thz:.4g})"))
+            for j in pick
+        ]
+        marks = [sets[j]["f0"] / per_thz for j in pick if sets[j].get("f0") is not None]
+    fig, ax = plt.subplots(figsize=(9, 5), constrained_layout=True)
+    for j, lab in show:
+        ax.plot(freq, dens[:, j], lw=1.2, label=lab)
+    for x in marks:
+        ax.axvline(x, color="0.4", ls="--", lw=0.8)
+    if marks:
+        lo, hi = min(marks), max(marks)
+        ax.set_xlim(max(0.0, lo * 0.7), hi * 1.3)
+    ax.set(xlabel=f"frequency ({unit})", ylabel=f"modes per {unit}",
+           title=f"Raman-active Gamma modes at {res['temperature_K']:.0f} K "
+                 "(dashed: fitted f0; no Raman tensor weighting)")
+    ax.legend(fontsize=8)
+    ax.grid(ls=":", lw=0.5)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)

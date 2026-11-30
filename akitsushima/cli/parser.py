@@ -136,7 +136,18 @@ def build_parser() -> argparse.ArgumentParser:
     _add("qha",    "Quasi-harmonic thermal expansion, bulk modulus, Cp")
     _add("dielectric", "Static dielectric tensor, LO-TO splitting, IR modes")
     _add("raman",  "Raman spectra in the harmonic approximation (ADR-0049)")
-    p_mds = _add("mdspec", "Spectra from MD trajectories: eps(omega) by FDT (ADR-0051)")
+    p_mds = sub.add_parser(
+        "mdspec", help="Spectra from MD trajectories: eps(omega), VDOS, SED, Raman (ADR-0051)")
+    p_mds.add_argument("yaml", metavar="INPUT.yaml", nargs="?",
+                       help="mdspec input (not with --raman-shift)")
+    p_mds.add_argument("--quiet", "-q", action="store_true")
+    p_mds.add_argument("--raman-shift", nargs="+", metavar="RESULTS.json",
+                       help="collect the raman entries of mdspec results at several "
+                            "temperatures: f0(T), FWHM(T) and their fits (ADR-0057)")
+    p_mds.add_argument("--out", default="raman_shift",
+                       help="with --raman-shift: output directory (default raman_shift)")
+    p_mds.add_argument("--prefix", default="raman_shift",
+                       help="with --raman-shift: output file prefix")
     p_mds.add_argument("--check", action="store_true",
                        help="diagnose the runs (equilibration, drift, statistics); "
                             "exit 1 if any item is WARN")

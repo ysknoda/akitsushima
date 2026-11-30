@@ -1353,6 +1353,14 @@ mdspec:
   #   segment_ps: auto
   #   fit: true              # damped-line fits: f0, FWHM, tau = 1 / (2 pi FWHM)
   #   harmonic: auto         # with a potential: the dispersion at the same q
+  # raman:                   # Raman-active Gamma modes at this run's T (ADR-0057)
+  #   unit_cell: POSCAR_unit # its Gamma modes: computed with the potential
+  #   supercell: [4, 4, 4]   # (or modes_file: .npz); activity from characters
+  #   activity: auto         # auto | true | false (needs spglib)
+  #   segment_ps: auto
+  #   # an alloy (atoms not of unit_cell's species) gets the q = 0 SED as a
+  #   # proxy, not Raman-weighted.  Several temperatures, one run each, then:
+  #   #   akitsushima mdspec --raman-shift t100/mgo_results.json t300/... --out shift
   output:
     dir: mdspec_output
     prefix: mgo

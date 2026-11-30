@@ -65,6 +65,7 @@ SCHEMA = {
     "dielectric": True,
     "vdos": None,
     "sed": None,
+    "raman": None,  # ADR-0057
 }
 
 BORN_SCHEMA = {
@@ -108,6 +109,18 @@ SED_SCHEMA = {
     "prominence": 0.05,  # peaks below this fraction of the largest at a q are not fitted
     "fit": True,
     "harmonic_file": None,  # .npz with sed_q, sed_freq_thz (written by prepare)
+}
+RAMAN_SCHEMA = {
+    "unit_cell": REQUIRED,  # POSCAR of the unit cell the Gamma modes belong to
+    "supercell": REQUIRED,  # L_MD = S L_unit
+    "modes_file": None,  # .npz frequencies_THz, eigenvectors (written by prepare)
+    "activity": "auto",  # auto | true | false (characters, needs spglib)
+    "symprec": 1.0e-5,
+    "segment_ps": "auto",
+    "window": "hann",
+    "map_tolerance": 0.6,
+    "map_frames": 200,
+    "prominence": 0.05,  # proxy (alloy) peaks below this fraction are not fitted
 }
 FIT_SCHEMA = {
     "model": "additive",
@@ -266,8 +279,10 @@ def validate(raw: dict, base_dir: str | Path = ".") -> dict:
         for key in ("modes", "forces", "fit", "epsilon_inf"):
             if cfg[key] is not None:
                 raise ConfigError(f"{key} needs dielectric: true (the permittivity analysis)")
-        if cfg["vdos"] is None and cfg["sed"] is None:
-            raise ConfigError("dielectric: false and neither vdos nor sed: nothing to compute")
+        if cfg["vdos"] is None and cfg["sed"] is None and cfg["raman"] is None:
+            raise ConfigError(
+                "dielectric: false and none of vdos, sed, raman: nothing to compute"
+            )
     _vibration(cfg, base)
 
     sp = cfg["spectrum"]
@@ -338,7 +353,8 @@ def _vibration(cfg: dict, base: Path) -> None:
     from .vdos import WINDOWS
 
     v, sd = cfg["vdos"], cfg["sed"]
-    if v is True or (v is None and sd is not None):
+    _raman(cfg, base)
+    if v is True or (v is None and (sd is not None or cfg["raman"] is not None)):
         v = {}
     if v is False:
         v = None
@@ -380,6 +396,33 @@ def _vibration(cfg: dict, base: Path) -> None:
     if sd["harmonic_file"] is not None:
         sd["harmonic_file"] = _path(base, sd["harmonic_file"])
     cfg["sed"] = sd
+
+
+def _raman(cfg: dict, base: Path) -> None:
+    """The raman block (ADR-0057); it implies vdos (its kT normalisation)."""
+    from .vdos import WINDOWS
+
+    r = cfg["raman"]
+    if r is None or r is False:
+        cfg["raman"] = None
+        return
+    r = _merge(RAMAN_SCHEMA, {} if r is True else r, "raman")
+    r["unit_cell"] = _path(base, r["unit_cell"])
+    r["supercell"] = _supercell(r["supercell"], "raman.supercell")
+    if r["modes_file"] is not None:
+        r["modes_file"] = _path(base, r["modes_file"])
+    if r["activity"] not in ("auto", True, False):
+        raise ConfigError("raman.activity must be auto, true or false")
+    r["symprec"] = _number(r["symprec"], "raman.symprec", minimum=0, strict=True)
+    r["segment_ps"] = _segment(r["segment_ps"], "raman.segment_ps")
+    if r["window"] not in WINDOWS:
+        raise ConfigError(f"raman.window must be one of {list(WINDOWS)}")
+    r["map_tolerance"] = _number(r["map_tolerance"], "raman.map_tolerance", minimum=0,
+                                 strict=True)
+    r["map_frames"] = _number(r["map_frames"], "raman.map_frames", integer=True, minimum=1)
+    r["prominence"] = _number(r["prominence"], "raman.prominence", minimum=0, strict=True,
+                              maximum=1)
+    cfg["raman"] = r
 
 
 def _dielectric(cfg: dict, base: Path) -> None:
