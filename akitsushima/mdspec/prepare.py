@@ -150,6 +150,148 @@ def gamma_modes(
     return f, e, positions
 
 
+def _harmonic_spec(block, name: str):
+    """The vdos / sed block without its 'harmonic' key, and whether a harmonic
+    reference is wanted (auto, the default, or off)."""
+    if block is None or block is False:
+        return block, False
+    block = {} if block is True else dict(block)
+    h = block.pop("harmonic", "auto")
+    if h not in ("auto", "off", False):
+        raise ConfigError(f"mdspec.{name}.harmonic must be auto or off, got {h!r}")
+    return block, h == "auto"
+
+
+def _commensurate_mesh(supercell) -> np.ndarray:
+    """All q (reduced, unit-cell reciprocal) with S q integer, reduced to [0, 1)."""
+    S = np.asarray(supercell, float)
+    S = np.diag(S) if S.ndim == 1 else S
+    n = round(abs(np.linalg.det(S)))
+    inv = np.linalg.inv(S)
+    span = int(np.ceil(np.abs(S).sum(axis=1).max())) + 1
+    seen, out = set(), []
+    for k in np.ndindex(*(2 * span + 1,) * 3):
+        q = inv @ (np.array(k) - span)
+        q = q - np.floor(q + 1e-9)
+        key = tuple(np.round(q, 8) % 1.0)
+        if key not in seen:
+            seen.add(key)
+            out.append(q)
+        if len(out) == n:
+            break
+    if len(out) != n:
+        raise ValueError(f"commensurate mesh: found {len(out)} of {n} q-points")
+    return np.array(out)
+
+
+def _harmonic_reference(raw: dict, base: Path, pot, log) -> None:
+    """Harmonic frequencies of the same potential for the VDOS overlay and the
+    SED comparison (ADR-0050 decisions 12, 14; ADR-0055).
+
+    With an sed block (and the atoms on its sites of the unit cell's species)
+    the force constants of the unit cell, relaxed at fixed cell at the MD
+    cell's mean lattice, are taken on the MD supercell itself, so that the
+    frequencies at the commensurate q-points are exactly the Gamma
+    frequencies of the MD cell.  Otherwise the MD cell's own Gamma modes are
+    used when it has at most DIRECT_MODES_MAX_ATOMS atoms.
+    """
+    vb, want_v = _harmonic_spec(raw.get("vdos"), "vdos")
+    sb, want_s = _harmonic_spec(raw.get("sed"), "sed")
+    if vb is not None:
+        raw["vdos"] = vb
+    if sb is not None:
+        raw["sed"] = sb
+    if vb is None and sb is None:
+        return
+    if sb is not None and vb is None:
+        want_v = want_s
+    if pot is None or not (want_v or want_s):
+        return
+    from ..solvers.phonon import _THZ_TO_CM, PhononCalculator
+    from . import sed as sd
+    from .dipole import mean_positions as _mean
+
+    pre = copy.deepcopy(raw)
+    pre.update(dielectric=False, modes=None, forces=None, fit=None)
+    pre.pop("dipole", None)
+    pre.pop("epsilon_inf", None)
+    pre["vdos"] = {k: v for k, v in (vb or {}).items() if k != "harmonic_file"}
+    if sb is not None:
+        pre["sed"] = {k: v for k, v in sb.items() if k != "harmonic_file"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pre = validate(pre, base)
+    header = read_header(pre["trajectory"]["files"][0], pre["trajectory"]["species"])
+    masses, _, _ = ch.run_masses(pre, header)
+    symbols = header.symbols
+    out_dir = Path(pre["output"]["dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = pre["output"]["prefix"]
+    force_fn, r_cut = pot[0], pot[1]
+    data = {}
+    psc = pre["sed"]
+    if psc is not None:
+        lat_u0, sym_u, frac_u = ch.read_poscar(psc["unit_cell"])
+        frac_mean, lattice = _mean(pre, header, int(psc["map_frames"]))
+        S = np.asarray(psc["supercell"])
+        Sm = np.diag(S) if S.ndim == 1 else S
+        site, _ = sd.map_cells(frac_mean, lattice, frac_u, lat_u0, Sm, psc["map_tolerance"])
+        same = all(symbols[i] == sym_u[site[i]] for i in range(len(symbols)))
+        if not same:
+            log("[harmonic] the atoms are not of the unit cell's species (reference lattice): "
+                "no harmonic dispersion for the SED")
+        else:
+            lat_u = np.linalg.inv(Sm) @ lattice
+            mass_of = {s: m for s, m in zip(symbols, masses)}
+            cell_m = np.array([mass_of[s] for s in sym_u])
+            pos, ok = _relaxed_ions(lat_u, frac_u @ lat_u, list(sym_u), force_fn, r_cut,
+                                    str(out_dir / f"{prefix}_harmonic_relax"))
+            if not ok:
+                log("  WARNING: the fixed-cell relaxation for the harmonic reference did not converge")
+            diag = S.ndim == 1 or np.allclose(Sm, np.diag(np.diag(Sm)))
+            sc_ifc = [int(x) for x in np.diag(Sm)] if diag else None
+            if sc_ifc is None:
+                from ..solvers.raman import auto_supercell
+
+                sc_ifc = auto_supercell(lat_u, r_cut)
+                log("[harmonic] non-diagonal supercell: force constants on "
+                    f"{sc_ifc} (commensurate frequencies approximate)")
+            pc = PhononCalculator(lat_u, pos, list(sym_u), force_fn, supercell=sc_ifc,
+                                  masses=cell_m)
+            with contextlib.redirect_stdout(io.StringIO()):
+                pc.compute_ifc(verbose=False)
+            rec = 2.0 * np.pi * np.linalg.inv(lat_u).T
+
+            def freqs(qr):
+                D = pc.build_dynamical_matrix(np.asarray(qr) @ rec)
+                return pc._eig_to_freq(np.sort(np.linalg.eigvalsh(D))) / _THZ_TO_CM
+
+            q, _, _ = sd.resolve_qpoints(psc["q_path"], psc["q_points"], Sm, lat_u)
+            data["sed_q"] = q
+            data["sed_freq_thz"] = np.array([freqs(x) for x in q])
+            data["mesh_freq_thz"] = np.concatenate([freqs(x) for x in _commensurate_mesh(Sm)])
+            log(f"[harmonic] force constants of {psc['unit_cell']} on the {sc_ifc} supercell: "
+                f"{len(q)} SED q-points, {len(data['mesh_freq_thz'])} commensurate modes")
+    if "mesh_freq_thz" not in data and want_v:
+        if len(symbols) > DIRECT_MODES_MAX_ATOMS:
+            log(f"[harmonic] {len(symbols)} atoms (> {DIRECT_MODES_MAX_ATOMS}) and no sed unit "
+                "cell: no harmonic VDOS overlay")
+        else:
+            frac_mean, lattice = _mean(pre, header)
+            f, _, _ = gamma_modes(lattice, frac_mean @ lattice, list(symbols), masses, force_fn,
+                                  r_cut, True, str(out_dir / f"{prefix}_harmonic_relax"), log)
+            data["mesh_freq_thz"] = f
+            log(f"[harmonic] Gamma modes of the MD cell ({len(symbols)} atoms)")
+    if not data:
+        return
+    path = out_dir / f"{prefix}_harmonic.npz"
+    np.savez(path, **data)
+    if want_v and "mesh_freq_thz" in data:
+        raw["vdos"] = dict(raw.get("vdos") or {}, harmonic_file=str(path))
+    if want_s and "sed_freq_thz" in data:
+        raw["sed"]["harmonic_file"] = str(path)
+
+
 def _modes_spec(raw: dict):
     """'off', None (not given), or the user's modes mapping."""
     m = raw.get("modes")
@@ -167,6 +309,11 @@ def prepare(cfg: dict, base, log=print) -> dict:
     base = Path(base)
     raw = to_internal(cfg)
     pot = _potential(cfg)
+    _harmonic_reference(raw, base, pot, log)  # ADR-0055: VDOS overlay, SED dispersion
+    if raw.get("dielectric", True) is False:  # VDOS / SED only
+        if raw.get("dipole") == {}:
+            raw.pop("dipole")
+        return validate(raw, base)
     _resolve_model(cfg, raw, pot, log)
     spec = _modes_spec(raw)
     if spec == "off":

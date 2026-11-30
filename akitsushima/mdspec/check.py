@@ -55,7 +55,13 @@ _VASP_KEYS = ("POTIM", "NBLOCK", "TEBEG", "SMASS", "MDALGO", "ANDERSEN_PROB", "I
 
 
 def _item(name, status, value, threshold, note=""):
-    return {"item": name, "status": status, "value": value, "threshold": threshold, "note": note}
+    return {
+        "item": name,
+        "status": status,
+        "value": value,
+        "threshold": threshold,
+        "note": note,
+    }
 
 
 def _temperatures(cfg):
@@ -118,12 +124,18 @@ def _vasp_ensemble(h: dict) -> tuple[str, str]:
             return "Nose-Hoover (SMASS >= 0)", "INFO"
         return f"MDALGO 0, SMASS {smass:g}", "INFO"
     if mdalgo == 1:
-        return ("Andersen", "WARN") if h.get("ANDERSEN_PROB", 0.0) > 0 else ("NVE", "OK")
+        return (
+            ("Andersen", "WARN") if h.get("ANDERSEN_PROB", 0.0) > 0 else ("NVE", "OK")
+        )
     if mdalgo == 2:
         return "Nose-Hoover", "INFO"
     if mdalgo == 3:
         g = h.get("LANGEVIN_GAMMA", [])
-        return ("Langevin", "WARN") if any(x != 0 for x in g) else ("NVE (MDALGO 3, gamma 0)", "OK")
+        return (
+            ("Langevin", "WARN")
+            if any(x != 0 for x in g)
+            else ("NVE (MDALGO 3, gamma 0)", "OK")
+        )
     if mdalgo == 4:
         return "Nose-Hoover chain", "INFO"
     if mdalgo == 5:
@@ -163,7 +175,9 @@ def md_settings(cfg) -> list[dict]:
                 st = load_checkpoint(str(ck))[0]["settings"]
             except (OSError, ValueError, KeyError):
                 continue
-            ens, status = _AKI_ENSEMBLE.get(st.get("ensemble", ""), (st.get("ensemble"), "INFO"))
+            ens, status = _AKI_ENSEMBLE.get(
+                st.get("ensemble", ""), (st.get("ensemble"), "INFO")
+            )
             out.append(
                 {
                     "source": str(ck),
@@ -172,7 +186,9 @@ def md_settings(cfg) -> list[dict]:
                     "ensemble": ens,
                     "ensemble_status": status,
                     # nve: md.temperature is the initial Maxwell-Boltzmann draw, not a target
-                    "target_T": st.get("temperature") if st.get("ensemble") != "nve" else None,
+                    "target_T": st.get("temperature")
+                    if st.get("ensemble") != "nve"
+                    else None,
                     "variable_cell": st.get("ensemble") == "npt",
                 }
             )
@@ -215,7 +231,9 @@ def settings_items(cfg, settings=None) -> list[dict]:
                 "OK" if dt_ok else "WARN",
                 st["timestep_fs"],
                 float(tr["timestep_fs"]),
-                "" if dt_ok else "the frequency axis and all rates scale with the time step",
+                ""
+                if dt_ok
+                else "the frequency axis and all rates scale with the time step",
             )
         )
         fe_ok = st["frame_every"] == int(tr["frame_every"])
@@ -311,7 +329,9 @@ def _com_motion(cfg, header, masses) -> float:
     """
     m = np.asarray(masses, float)
     files = cfg["trajectory"]["files"]
-    groups = [files] if cfg["trajectory"]["mode"] == "concatenate" else [[f] for f in files]
+    groups = (
+        [files] if cfg["trajectory"]["mode"] == "concatenate" else [[f] for f in files]
+    )
     worst = 0.0
     for grp in groups:
         stream, com = RunStream(), []
@@ -319,7 +339,9 @@ def _com_motion(cfg, header, masses) -> float:
             for chunk in iter_chunks(f, read_header(f, cfg["trajectory"]["species"])):
                 rel = stream(chunk.frac, chunk.lattice)
                 com.append(np.einsum("k,tkb,tbc->tc", m, rel, chunk.lattice))
-        com = remove_reference(np.concatenate(com), stream.lattice, stream.offset, m, "mass")
+        com = remove_reference(
+            np.concatenate(com), stream.lattice, stream.offset, m, "mass"
+        )
         com /= m.sum()
         worst = max(worst, float(np.linalg.norm(com - com[0], axis=1).max()))
     return worst
@@ -329,6 +351,11 @@ def check(cfg: dict, log=print, energy_files=None, target: float = 0.02) -> dict
     """Run the diagnostics; return {'items': [...], 'n_warn': int}."""
     from . import _eps_inf, _run_temperatures
 
+    if not cfg.get("dielectric", True):
+        raise ValueError(
+            "mdspec --check diagnoses the permittivity run (dipole, temperature, f-sum); "
+            "with dielectric: false the VDOS / SED run reports its own Nyquist check"
+        )
     items = []
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -372,7 +399,9 @@ def check(cfg: dict, log=print, energy_files=None, target: float = 0.02) -> dict
             None,
         ) or _tebeg(src)
         if tebeg:
-            sig = 1.0 / np.sqrt(3.0 * n_atoms)  # canonical relative std of E (harmonic solid)
+            sig = 1.0 / np.sqrt(
+                3.0 * n_atoms
+            )  # canonical relative std of E (harmonic solid)
             rel_t = float(t.mean() / tebeg - 1.0)
             items.append(
                 _item(
@@ -435,7 +464,11 @@ def check(cfg: dict, log=print, energy_files=None, target: float = 0.02) -> dict
         )
     for msg in dict.fromkeys(str(w.message) for w in caught):
         if "rigid translation" in msg:
-            items.append(_item("rigid offset removed by the site mapping", "INFO", None, None, msg))
+            items.append(
+                _item(
+                    "rigid offset removed by the site mapping", "INFO", None, None, msg
+                )
+            )
 
     # equipartition per Gamma mode.  A single NVE run of a weakly anharmonic crystal keeps the
     # mode energies it started with, and those are a canonical draw: each E_m ~ kT Exp(1), so
@@ -486,7 +519,9 @@ def check(cfg: dict, log=print, energy_files=None, target: float = 0.02) -> dict
     if factor <= 1:
         need = "met by the present data"
         if n_runs == 1:
-            need += " (block error only; use 3 or more independent runs for seed scatter)"
+            need += (
+                " (block error only; use 3 or more independent runs for seed scatter)"
+            )
     elif n_runs > 1:
         need = f"about {int(np.ceil(n_runs * factor))} runs of {t_run_ps:.1f} ps (run-to-run error)"
     else:
@@ -543,7 +578,9 @@ def check(cfg: dict, log=print, energy_files=None, target: float = 0.02) -> dict
         log(
             f"[{x['status']:4s}] {x['item']}: {x['value']} (threshold {x['threshold']}) {x['note']}"
         )
-    log(f"[check] {n_warn} warning(s); {n_runs} run(s) of {t_run_ps:.1f} ps, estimator {est}")
+    log(
+        f"[check] {n_warn} warning(s); {n_runs} run(s) of {t_run_ps:.1f} ps, estimator {est}"
+    )
     return {
         "items": items,
         "n_warn": n_warn,
@@ -573,9 +610,13 @@ def _figure(path, cfg, res, energy_files, f_nyq) -> None:
         else:
             tt = np.arange(len(t)) * step_ps
         ax[0, 0].plot(tt, t, lw=0.6, label=f"{Path(src).parent.name}/{Path(src).name}")
-    ax[0, 0].set(xlabel="time (ps)", ylabel="T (K)", title="(a) instantaneous temperature")
+    ax[0, 0].set(
+        xlabel="time (ps)", ylabel="T (K)", title="(a) instantaneous temperature"
+    )
     if not ax[0, 0].lines:
-        ax[0, 0].text(0.5, 0.5, "no temperature_source", ha="center", transform=ax[0, 0].transAxes)
+        ax[0, 0].text(
+            0.5, 0.5, "no temperature_source", ha="center", transform=ax[0, 0].transAxes
+        )
     for ef in _energy_files(cfg, energy_files):
         e = read_energy(ef)
         if ch.is_thermo_log(ef):
@@ -583,8 +624,12 @@ def _figure(path, cfg, res, energy_files, f_nyq) -> None:
             tt = steps * step_ps
         else:
             tt = np.arange(len(e)) * step_ps
-        ax[0, 1].plot(tt, e - e[0], lw=0.6, label=f"{Path(ef).parent.name}/{Path(ef).name}")
-    ax[0, 1].set(xlabel="time (ps)", ylabel="E - E(0) (eV)", title="(b) conserved energy")
+        ax[0, 1].plot(
+            tt, e - e[0], lw=0.6, label=f"{Path(ef).parent.name}/{Path(ef).name}"
+        )
+    ax[0, 1].set(
+        xlabel="time (ps)", ylabel="E - E(0) (eV)", title="(b) conserved energy"
+    )
     if not ax[0, 1].lines:
         ax[0, 1].text(0.5, 0.5, "no OSZICAR / thermo.log (or --energy)", ha="center",
                       transform=ax[0, 1].transAxes)  # fmt: skip
@@ -592,13 +637,19 @@ def _figure(path, cfg, res, energy_files, f_nyq) -> None:
     if res.get("modes"):
         for i, m in enumerate(res["modes"]):
             ax[1, 0].plot(
-                np.abs(m["freq_harmonic"]), m["kinetic_ratio"], "o", ms=4, label=f"run {i + 1}"
+                np.abs(m["freq_harmonic"]),
+                m["kinetic_ratio"],
+                "o",
+                ms=4,
+                label=f"run {i + 1}",
             )
         ax[1, 0].axhline(1.0, color="k", lw=0.8)
         f_top = max(float(np.max(np.abs(m["freq_harmonic"]))) for m in res["modes"])
         lim = NYQUIST_FRACTION * f_nyq
         if lim <= 1.5 * f_top:  # the limit is near the modes: draw it
-            ax[1, 0].axvline(lim, color="r", ls="--", lw=0.8, label=f"{NYQUIST_FRACTION} x Nyquist")
+            ax[1, 0].axvline(
+                lim, color="r", ls="--", lw=0.8, label=f"{NYQUIST_FRACTION} x Nyquist"
+            )
         else:
             ax[1, 0].set_xlim(0, 1.1 * f_top)
             xlab += f"; {NYQUIST_FRACTION} x Nyquist = {lim:.0f} THz (off scale)"

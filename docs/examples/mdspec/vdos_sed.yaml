@@ -1,0 +1,35 @@
+# akitsushima mdspec: VDOS and SED of the synthetic harmonic Si (ADR-0055).
+#   python harmonic_si.py                   (writes the files next to this one)
+#   akitsushima mdspec vdos_sed.yaml
+# Expected: the VDOS matches the harmonic overlay (harmonic_overlap ~ 1),
+# every resolved SED peak sits on a harmonic frequency (exact.npz) and the
+# area of every peak is its degeneracy.  Replace traj.extxyz by XDATCAR to
+# take the velocities from forward differences of the positions.
+
+potential:                  # same potential: the harmonic reference
+  type: Tersoff
+  species: [Si]
+  params: {A: 1830.8, B: 471.18, lambda1: 2.4799, lambda2: 1.7322, lambda3: 0.0,
+           beta: 1.1e-6, n: 0.78734, c: 100390.0, d: 16.217, h: -0.59825,
+           R: 2.85, D: 0.15}
+
+mdspec:
+  dielectric: false         # VDOS / SED only (no charges, no temperature)
+  trajectory:
+    files: [traj.extxyz]
+    timestep_fs: 10.0
+    frame_every: 1
+  vdos:
+    velocities: auto        # trajectory if the file has them, else positions
+    segment_ps: auto        # Welch segments: about 8 over the run
+    window: hann
+  sed:
+    unit_cell: POSCAR_unit  # reference lattice: sites and cells of the MD cell
+    supercell: [2, 2, 2]
+    q_path: [[G, [0, 0, 0]], [X, [0.5, 0, 0]], [M, [0.5, 0.5, 0]],
+             [G, [0, 0, 0]], [R, [0.5, 0.5, 0.5]]]
+    fit: true               # damped-line fit of every peak at every q
+  output:
+    dir: mdspec_output
+    prefix: si
+    plot: true

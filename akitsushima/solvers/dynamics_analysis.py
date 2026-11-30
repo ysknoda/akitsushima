@@ -268,9 +268,13 @@ class DiffusionAnalyzer(_BaseMDSimulation):
                           components.
             freq_thz     : (n_freq,) frequency axis [THz].
             freq_cm      : (n_freq,) frequency axis [cm^-1].
-            dos          : (n_freq,) vibrational density of states
-                          (arbitrary units, non-negative, from the
-                          cosine Fourier transform of the VACF).
+            dos          : (n_freq,) mass-weighted vibrational density
+                          of states [modes per THz], non-negative,
+                          integrating to 3N over 0..f_Nyquist: the Welch
+                          average of |FFT v|^2 over half-overlapping Hann
+                          segments of max_lag frames (ADR-0055; before
+                          0.4.0a6 the clipped cosine transform of the
+                          VACF in arbitrary units).
             D_green_kubo : self-diffusion coefficient [A^2/fs] from the
                           Green-Kubo relation D = integral_0^inf VACF(t) dt
                           (trapezoidal), independent of the Einstein-
@@ -307,10 +311,16 @@ class DiffusionAnalyzer(_BaseMDSimulation):
 
         D_green_kubo = float(np.trapezoid(vacf, tau))
 
-        dos_raw = np.fft.rfft(vacf).real
-        dos = np.clip(dos_raw, 0.0, None)
-        freq_per_fs = np.fft.rfftfreq(max_lag, d=self._dt_record)
-        freq_thz = freq_per_fs * 1000.0
+        # ADR-0055 (ADR-0050 decision 13): the common VDOS function --
+        # mass-weighted Welch average of |FFT v|^2 over half-overlapping
+        # Hann segments of max_lag frames (the same frequency grid as the
+        # former cosine transform of the max_lag-point VACF), normalised to
+        # 3N.  It replaced the clipped transform of the truncated VACF.
+        from ..mdspec.vdos import welch_vdos
+
+        freq_thz, dos, _ = welch_vdos(
+            self._vel_series, self._dt_record, self.masses, n_seg_frames=max_lag)
+        freq_per_fs = freq_thz / 1000.0
         freq_cm  = (2.0 * np.pi * freq_per_fs) * FREQ_RAD_FS_TO_WAVENUMBER_CM
 
         return {

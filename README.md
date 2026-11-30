@@ -184,6 +184,17 @@
 > md checkpoint or the VASP OUTCAR.  Default results are unchanged
 > (regression on the 58 validation units).
 >
+> 0.4.0a6 (ADR-0055): `mdspec` gives the VDOS and the SED.  `vdos:` is the
+> mass-weighted Welch average of |FFT v|^2 (3N - 3 modes, partials per
+> species and site, an optional harmonic overlay of the same potential);
+> `sed:` is the spectral energy density without eigenvectors at the q-points
+> commensurate with the MD cell, with damped-line fits of every peak
+> (frequency, FWHM, lifetime).  Velocities come from the trajectory or from
+> forward differences of the positions.  `dielectric: false` runs them
+> without charges.  `DiffusionAnalyzer.compute_vacf_dos` now returns the
+> same mass-weighted VDOS (modes per THz) instead of a clipped transform of
+> the VACF in arbitrary units.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -655,8 +666,8 @@ Gervais-Piriou) and a Kramers-Kronig check.  `--check` diagnoses the runs
 (equilibration, drift, statistics) and exits 1 on any WARN.  Relative
 paths are read against the YAML file's directory.  Validated in nozuchi
 (Tier 2a / 3a within 1.5 % of a force-based reference); the port
-reproduces nozuchi 0.2.0a2 on those inputs (ADR-0051).  VDOS, SED and the
-Raman temperature shift follow (ADR-0050 stages P4-P6).
+reproduces nozuchi 0.2.0a2 on those inputs (ADR-0051).  The Raman
+temperature shift and the MD Raman spectrum follow (ADR-0050 stages P5-P6).
 
 Since 0.4.0a2 (ADR-0052): trajectories may be XDATCAR, extxyz or LAMMPS
 dump (detected from the file; atoms of one species must be contiguous, as
@@ -685,6 +696,48 @@ step, frame interval and thermostat of the MD (md_checkpoint.npz or OUTCAR
 header) with the YAML, tests the highest IR mode against 0.6 x Nyquist
 and draws `<prefix>_check.png`.  A worked example with a synthetic
 harmonic crystal is in docs/examples/mdspec.
+
+### MD spectra: VDOS and SED (ADR-0055)
+
+```yaml
+potential: {...}              # optional: the harmonic reference
+mdspec:
+  dielectric: false           # VDOS / SED only (no charges, no temperature)
+  trajectory: {files: [md_output/traj_nve.extxyz], timestep_fs: 1.0, frame_every: 10}
+  vdos: {velocities: auto, segment_ps: auto, window: hann}
+  sed:
+    unit_cell: POSCAR_unit    # reference lattice of the MD cell
+    supercell: [4, 4, 4]
+    q_path: [[G, [0, 0, 0]], [X, [0.5, 0, 0]], [M, [0.5, 0.5, 0]]]
+  output: {dir: mdspec_output, prefix: si}
+```
+
+The VDOS is the mass-weighted Welch average of |FFT v|^2 over
+half-overlapping segments (`segment_ps` sets the resolution, 1 / segment;
+`auto` gives about 8 segments), with the centre-of-mass motion removed and
+the integral normalised to 3N - 3 (classical: no quantum correction).
+`<prefix>_vdos.dat` holds the total, its error, the partials per species
+(and per unit-cell site with `sed:`) and, with a `potential:` block, the
+harmonic DOS of the same potential seen through the same segment
+(`harmonic_overlap` in the JSON).  Velocities: the trajectory's (extxyz
+`velocities`, LAMMPS `vx vy vz`; `md traj_velocities: true`) or, for an
+XDATCAR, forward differences of the positions with their sinc^2 response
+divided out.  Weight above 0.6 x Nyquist is warned (aliasing).
+
+The SED (Thomas et al., PRB 81, 081411 (2010), without eigenvectors) is
+computed at every q-point of `q_path` (or `q_points`) commensurate with
+the MD cell, the atoms mapped onto the `unit_cell` sites by position (an
+alloy on a reference lattice works).  It is in modes per frequency at each
+q, so a peak's area is about its degeneracy.  Every peak is fitted with the
+expected Welch estimate of a damped line (so the segment's own broadening
+is not in the width, and widths below one bin are measurable):
+`<prefix>_sed_peaks.dat` lists f0, FWHM, lifetime 1 / (2 pi FWHM) and,
+with a potential, the harmonic frequency at that q; peaks whose width is
+within 2 sigma of zero are flagged `resolution_limited`, peaks over
+more than one harmonic branch `unresolved`.  The force constants of the
+reference are taken on the MD supercell, so the harmonic frequencies are
+exactly those of the MD cell.  A synthetic harmonic Si example with the
+exact answer is docs/examples/mdspec/harmonic_si.py with vdos_sed.yaml.
 
 ### NEMD and the decomposition of kappa (ADR-0020)
 

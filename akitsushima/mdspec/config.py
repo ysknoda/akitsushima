@@ -61,6 +61,10 @@ SCHEMA = {
         "dipole_cache": True,
     },
     "performance": {"chunk_mb": 64.0},
+    # ADR-0055: the permittivity can be switched off for VDOS / SED only runs
+    "dielectric": True,
+    "vdos": None,
+    "sed": None,
 }
 
 BORN_SCHEMA = {
@@ -85,6 +89,25 @@ MODES_SCHEMA = {
 FORCES_SCHEMA = {
     "files": REQUIRED,
     "stride_frames": 1,
+}
+VDOS_SCHEMA = {
+    "velocities": "auto",  # auto | trajectory | positions (forward differences)
+    "segment_ps": "auto",  # Welch segment length; auto = about 8 segments
+    "window": "hann",  # hann | boxcar
+    "harmonic_file": None,  # .npz with mesh_freq_thz (written by prepare from the potential)
+}
+SED_SCHEMA = {
+    "unit_cell": REQUIRED,  # POSCAR of the (reference) unit cell
+    "supercell": REQUIRED,  # (3,) or 3x3, L_MD = S L_unit
+    "q_path": None,  # [[label, q], ...] reduced; every commensurate point on each segment
+    "q_points": None,  # explicit commensurate q-points
+    "segment_ps": "auto",
+    "window": "hann",
+    "map_tolerance": 0.6,
+    "map_frames": 200,
+    "prominence": 0.05,  # peaks below this fraction of the largest at a q are not fitted
+    "fit": True,
+    "harmonic_file": None,  # .npz with sed_q, sed_freq_thz (written by prepare)
 }
 FIT_SCHEMA = {
     "model": "additive",
@@ -196,7 +219,17 @@ def _path(base: Path, p):
 def validate(raw: dict, base_dir: str | Path = ".") -> dict:
     """Return the resolved configuration (defaults filled, paths absolute)."""
     base = Path(base_dir)
-    cfg = _merge(SCHEMA, raw or {}, "")
+    raw = dict(raw or {})
+    diel = raw.get("dielectric", True)
+    if not isinstance(diel, bool):
+        raise ConfigError("dielectric must be true or false")
+    if not diel:  # VDOS / SED only (ADR-0055): no temperature or charge model needed
+        if raw.get("dipole"):
+            raise ConfigError("dipole needs dielectric: true (the permittivity analysis)")
+        if raw.get("temperature") not in (None, "auto") or raw.get("temperature_source"):
+            warnings.warn("temperature is not used with dielectric: false", stacklevel=2)
+        raw["temperature"], raw["dipole"] = None, {"model": None}
+    cfg = _merge(SCHEMA, raw, "")
     tr = cfg["trajectory"]
     if isinstance(tr["files"], list) and not tr["files"]:
         raise ConfigError("trajectory.files is empty")
@@ -220,11 +253,137 @@ def validate(raw: dict, base_dir: str | Path = ".") -> dict:
     if not isinstance(cfg["spectrum"]["kk_check"], bool):
         raise ConfigError("spectrum.kk_check must be true or false")
     for (sec, key), allowed in CHOICES.items():
+        if (sec, key) == ("dipole", "model") and not cfg["dielectric"]:
+            continue
         if cfg[sec][key] not in allowed:
             raise ConfigError(
                 f"{sec}.{key} = {cfg[sec][key]!r}; allowed: {sorted(map(str, allowed))}"
             )
 
+    if cfg["dielectric"]:
+        _dielectric(cfg, base)
+    else:
+        for key in ("modes", "forces", "fit", "epsilon_inf"):
+            if cfg[key] is not None:
+                raise ConfigError(f"{key} needs dielectric: true (the permittivity analysis)")
+        if cfg["vdos"] is None and cfg["sed"] is None:
+            raise ConfigError("dielectric: false and neither vdos nor sed: nothing to compute")
+    _vibration(cfg, base)
+
+    sp = cfg["spectrum"]
+    if sp["max_lag_ps"] != "auto":
+        sp["max_lag_ps"] = _number(sp["max_lag_ps"], "spectrum.max_lag_ps", minimum=0, strict=True)
+    sp["n_blocks"] = _number(sp["n_blocks"], "spectrum.n_blocks", integer=True, minimum=2)
+    sp["zero_pad_factor"] = _number(
+        sp["zero_pad_factor"], "spectrum.zero_pad_factor", integer=True, minimum=1
+    )
+    if sp["freq_max"] is not None:
+        sp["freq_max"] = _number(sp["freq_max"], "spectrum.freq_max", minimum=0, strict=True)
+
+    if cfg["fit"] is not None:
+        fit = _merge(FIT_SCHEMA, cfg["fit"], "fit")
+        if fit["model"] not in ("additive", "gervais_piriou"):
+            raise ConfigError("fit.model must be 'additive' or 'gervais_piriou'")
+        if fit["terms"] == "auto":  # ADR-0054 B7: from the mode table or the eps'' peaks
+            if fit["candidates"]:
+                raise ConfigError("fit.candidates cannot be combined with fit.terms: auto")
+            lists = []
+        else:
+            lists = [fit["terms"]] + list(fit["candidates"] or [])
+        for terms in lists:
+            if not isinstance(terms, list) or not terms:
+                raise ConfigError("fit.terms (and each candidate) must be a non-empty list")
+            for term in terms:
+                if fit["model"] == "additive" and term.get("type") not in FIT_TERMS:
+                    raise ConfigError(
+                        f"unknown fit term type {term.get('type')!r}; allowed {sorted(FIT_TERMS)}"
+                    )
+                if fit["model"] == "gervais_piriou" and not {"f_to", "f_lo"} <= set(term):
+                    raise ConfigError("gervais_piriou terms need f_to and f_lo initial values")
+        if fit["use_component"] not in ("iso", "xx", "yy", "zz", "all"):
+            raise ConfigError("fit.use_component must be iso, xx, yy, zz or all")
+        if fit["freq_range"] is not None:
+            fr = fit["freq_range"]
+            if not isinstance(fr, list) or len(fr) != 2:
+                raise ConfigError(f"fit.freq_range must be [low, high], got {fr!r}")
+            lo = _number(fr[0], "fit.freq_range low", minimum=0)
+            hi = _number(fr[1], "fit.freq_range high", minimum=0)
+            if not hi > lo:
+                raise ConfigError(f"fit.freq_range must have low < high, got {fr!r}")
+            fit["freq_range"] = [lo, hi]
+        cfg["fit"] = fit
+    cfg["output"]["dir"] = _path(base, cfg["output"]["dir"])
+    if not isinstance(cfg["masses"] or {}, dict):
+        raise ConfigError("masses must be a mapping {species: mass in amu}")
+    cfg["masses"] = {
+        str(k): _number(v, f"masses.{k}", minimum=0, strict=True)
+        for k, v in (cfg["masses"] or {}).items()
+    }
+    if cfg["masses_source"] is not None:
+        if not isinstance(cfg["masses_source"], str):
+            raise ConfigError("masses_source must be a path (OUTCAR or akitsushima md YAML)")
+        cfg["masses_source"] = _path(base, cfg["masses_source"])
+    return cfg
+
+
+
+def _segment(value, name: str):
+    if value == "auto":
+        return value
+    return _number(value, name, minimum=0, strict=True)
+
+
+def _vibration(cfg: dict, base: Path) -> None:
+    """The vdos and sed blocks (ADR-0055); sed implies vdos (its kT normalisation)."""
+    from .vdos import WINDOWS
+
+    v, sd = cfg["vdos"], cfg["sed"]
+    if v is True or (v is None and sd is not None):
+        v = {}
+    if v is False:
+        v = None
+    if v is not None:
+        v = _merge(VDOS_SCHEMA, v, "vdos")
+        if v["velocities"] not in ("auto", "trajectory", "positions"):
+            raise ConfigError("vdos.velocities must be auto, trajectory or positions")
+        v["segment_ps"] = _segment(v["segment_ps"], "vdos.segment_ps")
+        if v["window"] not in WINDOWS:
+            raise ConfigError(f"vdos.window must be one of {list(WINDOWS)}")
+        if v["harmonic_file"] is not None:
+            v["harmonic_file"] = _path(base, v["harmonic_file"])
+    cfg["vdos"] = v
+    if sd is None or sd is False:
+        cfg["sed"] = None
+        return
+    sd = _merge(SED_SCHEMA, sd, "sed")
+    sd["unit_cell"] = _path(base, sd["unit_cell"])
+    sd["supercell"] = _supercell(sd["supercell"], "sed.supercell")
+    if not sd["q_path"] and not sd["q_points"]:
+        raise ConfigError("sed needs q_path ([[label, q], ...]) or q_points")
+    if sd["q_path"] is not None:
+        if not isinstance(sd["q_path"], list) or len(sd["q_path"]) < 2:
+            raise ConfigError("sed.q_path must list at least two [label, [q1, q2, q3]] points")
+        for e in sd["q_path"]:
+            q = e.get("q") if isinstance(e, dict) else (e[1] if isinstance(e, list) and len(e) == 2 else None)
+            if q is None or len(q) != 3:
+                raise ConfigError(f"sed.q_path entry {e!r}: expected [label, [q1, q2, q3]]")
+    if sd["q_points"] is not None and not isinstance(sd["q_points"], list):
+        raise ConfigError("sed.q_points must be a list of [q1, q2, q3] (or [label, q])")
+    sd["segment_ps"] = _segment(sd["segment_ps"], "sed.segment_ps")
+    if sd["window"] not in WINDOWS:
+        raise ConfigError(f"sed.window must be one of {list(WINDOWS)}")
+    sd["map_tolerance"] = _number(sd["map_tolerance"], "sed.map_tolerance", minimum=0, strict=True)
+    sd["map_frames"] = _number(sd["map_frames"], "sed.map_frames", integer=True, minimum=1)
+    sd["prominence"] = _number(sd["prominence"], "sed.prominence", minimum=0, strict=True, maximum=1)
+    if not isinstance(sd["fit"], bool):
+        raise ConfigError("sed.fit must be true or false")
+    if sd["harmonic_file"] is not None:
+        sd["harmonic_file"] = _path(base, sd["harmonic_file"])
+    cfg["sed"] = sd
+
+
+def _dielectric(cfg: dict, base: Path) -> None:
+    """Temperature, charge model, modes, forces and eps_inf of the permittivity analysis."""
     t = cfg["temperature"]
     if t != "auto":
         if isinstance(t, bool) or not isinstance(t, (int, float)) or not t > 0:
@@ -305,62 +464,6 @@ def validate(raw: dict, base_dir: str | Path = ".") -> dict:
         cfg["epsilon_inf"] = {"outcar": _path(base, ei["outcar"])}
     else:
         _tensor_value(ei, "epsilon_inf")
-
-    sp = cfg["spectrum"]
-    if sp["max_lag_ps"] != "auto":
-        sp["max_lag_ps"] = _number(sp["max_lag_ps"], "spectrum.max_lag_ps", minimum=0, strict=True)
-    sp["n_blocks"] = _number(sp["n_blocks"], "spectrum.n_blocks", integer=True, minimum=2)
-    sp["zero_pad_factor"] = _number(
-        sp["zero_pad_factor"], "spectrum.zero_pad_factor", integer=True, minimum=1
-    )
-    if sp["freq_max"] is not None:
-        sp["freq_max"] = _number(sp["freq_max"], "spectrum.freq_max", minimum=0, strict=True)
-
-    if cfg["fit"] is not None:
-        fit = _merge(FIT_SCHEMA, cfg["fit"], "fit")
-        if fit["model"] not in ("additive", "gervais_piriou"):
-            raise ConfigError("fit.model must be 'additive' or 'gervais_piriou'")
-        if fit["terms"] == "auto":  # ADR-0054 B7: from the mode table or the eps'' peaks
-            if fit["candidates"]:
-                raise ConfigError("fit.candidates cannot be combined with fit.terms: auto")
-            lists = []
-        else:
-            lists = [fit["terms"]] + list(fit["candidates"] or [])
-        for terms in lists:
-            if not isinstance(terms, list) or not terms:
-                raise ConfigError("fit.terms (and each candidate) must be a non-empty list")
-            for term in terms:
-                if fit["model"] == "additive" and term.get("type") not in FIT_TERMS:
-                    raise ConfigError(
-                        f"unknown fit term type {term.get('type')!r}; allowed {sorted(FIT_TERMS)}"
-                    )
-                if fit["model"] == "gervais_piriou" and not {"f_to", "f_lo"} <= set(term):
-                    raise ConfigError("gervais_piriou terms need f_to and f_lo initial values")
-        if fit["use_component"] not in ("iso", "xx", "yy", "zz", "all"):
-            raise ConfigError("fit.use_component must be iso, xx, yy, zz or all")
-        if fit["freq_range"] is not None:
-            fr = fit["freq_range"]
-            if not isinstance(fr, list) or len(fr) != 2:
-                raise ConfigError(f"fit.freq_range must be [low, high], got {fr!r}")
-            lo = _number(fr[0], "fit.freq_range low", minimum=0)
-            hi = _number(fr[1], "fit.freq_range high", minimum=0)
-            if not hi > lo:
-                raise ConfigError(f"fit.freq_range must have low < high, got {fr!r}")
-            fit["freq_range"] = [lo, hi]
-        cfg["fit"] = fit
-    cfg["output"]["dir"] = _path(base, cfg["output"]["dir"])
-    if not isinstance(cfg["masses"] or {}, dict):
-        raise ConfigError("masses must be a mapping {species: mass in amu}")
-    cfg["masses"] = {
-        str(k): _number(v, f"masses.{k}", minimum=0, strict=True)
-        for k, v in (cfg["masses"] or {}).items()
-    }
-    if cfg["masses_source"] is not None:
-        if not isinstance(cfg["masses_source"], str):
-            raise ConfigError("masses_source must be a path (OUTCAR or akitsushima md YAML)")
-        cfg["masses_source"] = _path(base, cfg["masses_source"])
-    return cfg
-
 
 def _modes(cfg: dict, base: Path) -> None:
     """Resolve the 'modes' block (ADR-0007 amendment); None when no Gamma modes are given."""

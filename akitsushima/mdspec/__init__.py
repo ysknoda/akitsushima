@@ -188,135 +188,126 @@ def _optics_errors(opt_sum, res, freq, unit, eps_inf):
             entry[f"{key}_err"] = e
 
 
-def run(cfg: dict | str | Path, log=print) -> dict:
-    """Run the full analysis for a validated config (or a YAML path); return the summary."""
-    if not isinstance(cfg, dict):
-        cfg = _config.load(cfg)
-    t0 = time.perf_counter()
-    out_dir = Path(cfg["output"]["dir"])
-    out_dir.mkdir(parents=True, exist_ok=True)
-    prefix = out_dir / cfg["output"]["prefix"]
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        runs, z, header = compute_runs(cfg, log)
-        from .check import settings_warnings  # ADR-0054 B4: POTIM / NBLOCK vs the YAML
+def _dielectric(cfg: dict, prefix: Path, log) -> tuple[dict, list[str]]:
+    """The permittivity analysis (ADR-0050..0054): writes its files and returns
+    the summary entries and the result lines logged after the warnings."""
+    runs, z, header = compute_runs(cfg, log)
+    from .check import settings_warnings  # ADR-0054 B4: POTIM / NBLOCK vs the YAML
 
-        settings_warnings(cfg)
-        temps = _run_temperatures(cfg, runs, log)
-        temperature = float(np.mean(temps))
-        masses, msrc = None, None
-        if cfg["dipole"]["model"] != "external":
-            masses, msrc, outcars = ch.run_masses(cfg, header)
-            if (
-                not outcars
-                and not cfg["masses"]
-                and not cfg.get("masses_source")
-                and not header.comment.lower().startswith("akitsushima")
-            ):
-                warnings.warn(
-                    "no OUTCAR or masses given: standard atomic weights used for the f-sum "
-                    "normalisation (VASP POMASS may differ, ADR-0002)",
-                    stacklevel=2,
-                )
-        eps_inf = _eps_inf(cfg["epsilon_inf"])
-        res = spectrum.analyse(runs, z, masses, temps, eps_inf, cfg["spectrum"], log)
-
-        unit = cfg["spectrum"]["freq_unit"]
-        freq = res["freq_hz"] / spectrum.UNIT_SCALE[unit]
-        fmax = cfg["spectrum"]["freq_max"]
-        keep = freq <= float(fmax) if fmax else np.ones(len(freq), bool)
-        for k in (
-            "eps_re",
-            "eps_im",
-            "eps_re_err",
-            "eps_im_err",
-            "kk_iso",
-            "mode_eps_im",
-            "mode_eps_im_diag",
+    settings_warnings(cfg)
+    temps = _run_temperatures(cfg, runs, log)
+    temperature = float(np.mean(temps))
+    masses, msrc = None, None
+    if cfg["dipole"]["model"] != "external":
+        masses, msrc, outcars = ch.run_masses(cfg, header)
+        if (
+            not outcars
+            and not cfg["masses"]
+            and not cfg.get("masses_source")
+            and not header.comment.lower().startswith("akitsushima")
         ):
-            if k in res:
-                res[k] = res[k][keep]
-        for k in ("per_run_re", "per_run_im"):
-            if res.get(k) is not None:
-                res[k] = res[k][:, keep]
-        freq = freq[keep]
-
-        fit_out, fit_plot, fit_all = None, None, None
-        if cfg["fit"] is not None:
-            comp = cfg["fit"]["use_component"]
-            if comp == "all":  # every component separately, keyed by component (ADR-0054 B7)
-                fit_out, fit_all = {}, None
-                for c in ("xx", "yy", "zz", "iso"):
-                    o, pl, _ = _fit(cfg, res, freq, unit, eps_inf, prefix, c, log, f"_{c}")
-                    fit_out[c] = o
-                    if c == "iso":
-                        fit_plot = pl
-            else:
-                fit_out, fit_plot, fit_all = _fit(cfg, res, freq, unit, eps_inf, prefix, comp, log)
-
-        est = res["estimator"]
-        opt_q, opt_sum = optics.analyse(
-            freq,
-            freq * spectrum.UNIT_SCALE[unit],
-            res["eps_re"],
-            res["eps_im"],
-            res[f"static_{est}"],
-            eps_inf,
-        )
-        _optics_errors(opt_sum, res, freq, unit, eps_inf)
-        optics.write(Path(f"{prefix}_optics.dat"), freq, unit, opt_q)
-        output.write_eps(Path(f"{prefix}_eps.dat"), freq, unit, res)
-        output.write_eps_tensor(Path(f"{prefix}_eps_tensor.dat"), freq, unit, res)
-        if "mode_eps_im" in res:
-            output.write_modes(Path(f"{prefix}_modes.dat"), freq, unit, res)
-        output.write_acf(Path(f"{prefix}_acf.dat"), res)
-        # one dipole file per run when there are several (ADR-0011 A3)
-        if len(runs) == 1:
-            output.write_dipole(Path(f"{prefix}_dipole.dat"), runs[0])
-        else:
-            for i, r in enumerate(runs, start=1):
-                output.write_dipole(Path(f"{prefix}_dipole_run{i}.dat"), r)
-        np.savez(
-            f"{prefix}.npz",
-            freq=freq,
-            eps_re=res["eps_re"],
-            eps_im=res["eps_im"],
-            eps_re_err=res["eps_re_err"],
-            eps_im_err=res["eps_im_err"],
-            acf=res["acf"],
-            dipole=runs[0].dipole,  # run 1, kept for compatibility
-            n_runs=len(runs),
-            **{f"dipole_run{i}": r.dipole for i, r in enumerate(runs, start=1)},
-        )
-        # akitsushima's optional-matplotlib convention: without it the
-        # figure is skipped with one warning (ADR-0051), not an ImportError.
-        from ..utils.optional_matplotlib import have_matplotlib
-
-        if cfg["output"]["plot"] and have_matplotlib():
-            output.plot(
-                Path(f"{prefix}_dielectric.png"),
-                runs[0],
-                freq,
-                unit,
-                res,
-                fit_plot,
-                (
-                    "iso"
-                    if not cfg["fit"] or cfg["fit"]["use_component"] == "all"
-                    else cfg["fit"]["use_component"]
-                ),
-                optics=opt_q,
-                n_runs=len(runs),
+            warnings.warn(
+                "no OUTCAR or masses given: standard atomic weights used for the f-sum "
+                "normalisation (VASP POMASS may differ, ADR-0002)",
+                stacklevel=2,
             )
-            if "mode_eps_im" in res:  # ADR-0054 B6
-                output.plot_modes(Path(f"{prefix}_modes.png"), freq, unit, res)
+    eps_inf = _eps_inf(cfg["epsilon_inf"])
+    res = spectrum.analyse(runs, z, masses, temps, eps_inf, cfg["spectrum"], log)
+
+    unit = cfg["spectrum"]["freq_unit"]
+    freq = res["freq_hz"] / spectrum.UNIT_SCALE[unit]
+    fmax = cfg["spectrum"]["freq_max"]
+    keep = freq <= float(fmax) if fmax else np.ones(len(freq), bool)
+    for k in (
+        "eps_re",
+        "eps_im",
+        "eps_re_err",
+        "eps_im_err",
+        "kk_iso",
+        "mode_eps_im",
+        "mode_eps_im_diag",
+    ):
+        if k in res:
+            res[k] = res[k][keep]
+    for k in ("per_run_re", "per_run_im"):
+        if res.get(k) is not None:
+            res[k] = res[k][:, keep]
+    freq = freq[keep]
+
+    fit_out, fit_plot, fit_all = None, None, None
+    if cfg["fit"] is not None:
+        comp = cfg["fit"]["use_component"]
+        if comp == "all":  # every component separately, keyed by component (ADR-0054 B7)
+            fit_out, fit_all = {}, None
+            for c in ("xx", "yy", "zz", "iso"):
+                o, pl, _ = _fit(cfg, res, freq, unit, eps_inf, prefix, c, log, f"_{c}")
+                fit_out[c] = o
+                if c == "iso":
+                    fit_plot = pl
+        else:
+            fit_out, fit_plot, fit_all = _fit(cfg, res, freq, unit, eps_inf, prefix, comp, log)
+
+    est = res["estimator"]
+    opt_q, opt_sum = optics.analyse(
+        freq,
+        freq * spectrum.UNIT_SCALE[unit],
+        res["eps_re"],
+        res["eps_im"],
+        res[f"static_{est}"],
+        eps_inf,
+    )
+    _optics_errors(opt_sum, res, freq, unit, eps_inf)
+    optics.write(Path(f"{prefix}_optics.dat"), freq, unit, opt_q)
+    output.write_eps(Path(f"{prefix}_eps.dat"), freq, unit, res)
+    output.write_eps_tensor(Path(f"{prefix}_eps_tensor.dat"), freq, unit, res)
+    if "mode_eps_im" in res:
+        output.write_modes(Path(f"{prefix}_modes.dat"), freq, unit, res)
+    output.write_acf(Path(f"{prefix}_acf.dat"), res)
+    # one dipole file per run when there are several (ADR-0011 A3)
+    if len(runs) == 1:
+        output.write_dipole(Path(f"{prefix}_dipole.dat"), runs[0])
+    else:
+        for i, r in enumerate(runs, start=1):
+            output.write_dipole(Path(f"{prefix}_dipole_run{i}.dat"), r)
+    np.savez(
+        f"{prefix}.npz",
+        freq=freq,
+        eps_re=res["eps_re"],
+        eps_im=res["eps_im"],
+        eps_re_err=res["eps_re_err"],
+        eps_im_err=res["eps_im_err"],
+        acf=res["acf"],
+        dipole=runs[0].dipole,  # run 1, kept for compatibility
+        n_runs=len(runs),
+        **{f"dipole_run{i}": r.dipole for i, r in enumerate(runs, start=1)},
+    )
+    # akitsushima's optional-matplotlib convention: without it the
+    # figure is skipped with one warning (ADR-0051), not an ImportError.
+    from ..utils.optional_matplotlib import have_matplotlib
+
+    if cfg["output"]["plot"] and have_matplotlib():
+        output.plot(
+            Path(f"{prefix}_dielectric.png"),
+            runs[0],
+            freq,
+            unit,
+            res,
+            fit_plot,
+            (
+                "iso"
+                if not cfg["fit"] or cfg["fit"]["use_component"] == "all"
+                else cfg["fit"]["use_component"]
+            ),
+            optics=opt_q,
+            n_runs=len(runs),
+        )
+        if "mode_eps_im" in res:  # ADR-0054 B6
+            output.plot_modes(Path(f"{prefix}_modes.png"), freq, unit, res)
 
     est = res["estimator"]
     static = res[f"static_{est}"]
     static_err = res[f"static_{est}_err"]
-    summary = {
-        "akitsushima_version": __version__,
-        "nozuchi_base": NOZUCHI_BASE,
+    part = {
         "estimator": est,
         "eps_static": static,
         "eps_static_err": static_err,
@@ -360,6 +351,47 @@ def run(cfg: dict | str | Path, log=print) -> dict:
         "masses_source": msrc,
         "fit": fit_out,
         "fit_candidates_bic": [r["bic"] for r in fit_all] if fit_all else None,
+    }
+    lines = []
+    iso_s, iso_e = part["eps_static_iso"], part["eps_static_iso_err"]
+    lines.append(
+        f"[result] eps_s (iso, {est}) = {iso_s:.4f} +/- {iso_e:.4f}; diag "
+        f"{np.round(np.diag(static), 4).tolist()}"
+    )
+    if res["static_force"] is not None:
+        lines.append(
+            f"[result] force-based eps_s diag = {np.round(np.diag(res['static_force']), 4).tolist()}"
+            f" +/- {np.round(np.diag(res['static_force_err']), 4).tolist()} (reported, ADR-0009)"
+        )
+    if res["fsum_ratio"][0] is not None:
+        lines.append(
+            f"[result] f-sum ratio <Mdot^2>_MD / exact = {np.round(res['fsum_ratio'][0], 3).tolist()}"
+        )
+    return part, lines
+
+
+def run(cfg: dict | str | Path, log=print) -> dict:
+    """Run the full analysis for a validated config (or a YAML path); return the summary."""
+    if not isinstance(cfg, dict):
+        cfg = _config.load(cfg)
+    t0 = time.perf_counter()
+    out_dir = Path(cfg["output"]["dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = out_dir / cfg["output"]["prefix"]
+    part, lines, vib = {}, [], {}
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        if cfg.get("dielectric", True):
+            part, lines = _dielectric(cfg, prefix, log)
+        if cfg.get("vdos") is not None:  # VDOS / SED (ADR-0055)
+            from . import vibration
+
+            vib = vibration.run(cfg, prefix, log)
+    summary = {
+        "akitsushima_version": __version__,
+        "nozuchi_base": NOZUCHI_BASE,
+        **part,
+        **vib,
         "warnings": [str(w.message) for w in caught],
         "config": cfg,
         "wall_time_s": time.perf_counter() - t0,
@@ -367,19 +399,7 @@ def run(cfg: dict | str | Path, log=print) -> dict:
     for w in caught:
         log(f"[warning] {w.message}")
     output.write_json(Path(f"{prefix}_results.json"), summary)
-    iso_s, iso_e = summary["eps_static_iso"], summary["eps_static_iso_err"]
-    log(
-        f"[result] eps_s (iso, {est}) = {iso_s:.4f} +/- {iso_e:.4f}; diag "
-        f"{np.round(np.diag(static), 4).tolist()}"
-    )
-    if res["static_force"] is not None:
-        log(
-            f"[result] force-based eps_s diag = {np.round(np.diag(res['static_force']), 4).tolist()}"
-            f" +/- {np.round(np.diag(res['static_force_err']), 4).tolist()} (reported, ADR-0009)"
-        )
-    if res["fsum_ratio"][0] is not None:
-        log(
-            f"[result] f-sum ratio <Mdot^2>_MD / exact = {np.round(res['fsum_ratio'][0], 3).tolist()}"
-        )
+    for ln in lines:
+        log(ln)
     log(f"[done] outputs in {out_dir} ({summary['wall_time_s']:.1f} s)")
     return summary
