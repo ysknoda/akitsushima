@@ -1,5 +1,5 @@
 ---
-status: accepted (plan agreed 2026-11-25); P1 done (ADR-0051, 0.4.0a1); P2 done (ADR-0052, 0.4.0a2); P3 done (ADR-0054, 0.4.0a5); P4 done (ADR-0055, 0.4.0a6); P5 done (ADR-0057, 0.4.0a8); each later stage waits for the user's go-ahead
+status: accepted (plan agreed 2026-11-25); P1 done (ADR-0051, 0.4.0a1); P2 done (ADR-0052, 0.4.0a2); P3 done (ADR-0054, 0.4.0a5); P4 done (ADR-0055, 0.4.0a6); P5 done (ADR-0057, 0.4.0a8); P6 done (ADR-0058, 0.4.0a9): the port is complete
 ---
 
 # Port of nozuchi into akitsushima: MD spectra (`mdspec`)
@@ -169,7 +169,7 @@ its own ADR (ADR-0051 onwards).
     | P3 | nozuchi 0.3.0a1 items B1-B8 (ADR-0054) | 0.4.0a5 |
     | P4 | VDOS and SED (ADR-0055) | 0.4.0a6 |
     | P5 | Raman temperature shift (ADR-0057) | 0.4.0a8 |
-    | P6 | MD Raman (BPM alpha(t)) | 0.4.0a9 |
+    | P6 | MD Raman (BPM alpha(t), ADR-0058) | 0.4.0a9 |
 
     Versions renumbered 2026-11-30: 0.4.0a3 and 0.4.0a4 went to ADR-0053
     (FIRE cell mass) and ADR-0048 (thermo labels), so P3-P6 shift by two;

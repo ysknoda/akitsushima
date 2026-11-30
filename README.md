@@ -210,6 +210,14 @@
 > temperatures into f0(T) and FWHM(T) with classical polynomial fits.  An
 > alloy gets the q = 0 SED as a proxy, labelled not Raman-weighted.
 >
+> 0.4.0a9 (ADR-0058): `mdspec` gives the MD Raman spectrum.
+> `raman_spectrum:` with a top-level `polarizability:` (the BPM of
+> `raman`) computes alpha(t) over bonds fixed at the mean positions, and
+> the powder (parallel, perpendicular) and geometry spectra with the
+> harmonic quantum correction, so a harmonic crystal reproduces `raman`.
+> Peaks come with frequency, width, intensity and depolarisation ratio.
+> This completes the nozuchi port (ADR-0050).
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -681,8 +689,7 @@ Gervais-Piriou) and a Kramers-Kronig check.  `--check` diagnoses the runs
 (equilibration, drift, statistics) and exits 1 on any WARN.  Relative
 paths are read against the YAML file's directory.  Validated in nozuchi
 (Tier 2a / 3a within 1.5 % of a force-based reference); the port
-reproduces nozuchi 0.2.0a2 on those inputs (ADR-0051).  The MD Raman
-spectrum follows (ADR-0050 stage P6).
+reproduces nozuchi 0.2.0a2 on those inputs (ADR-0051).
 
 Since 0.4.0a2 (ADR-0052): trajectories may be XDATCAR, extxyz or LAMMPS
 dump (detected from the file; atoms of one species must be contiguous, as
@@ -788,6 +795,41 @@ Raman-weighted, and the FWHM fit keeps a constant (disorder broadening).
 Tersoff Si, 64 atoms, 104-448 K: the F2g mode softens from 16.053 to
 15.986 THz and broadens from 0.003 to 0.010 THz; f(0) = 16.080 +- 0.017 THz
 against the harmonic 16.069 THz.
+
+### MD spectra: Raman spectrum from alpha(t) (ADR-0058)
+
+```yaml
+polarizability:               # the bond polarisability model of `raman` (ADR-0049)
+  source: bpm
+  bonds: {Al-N: {r_cut: 2.3, r0: 1.9, alpha_diff: 1.0, d_alpha_l: 2.0, d_alpha_p: 0.6}}
+mdspec:
+  dielectric: false
+  trajectory: {files: [traj.extxyz], timestep_fs: 5.0, frame_every: 1}
+  raman_spectrum:
+    segment_ps: 10.0
+    geometries:
+      - {name: "z(xx)-z", incident: [1, 0, 0], scattered: [1, 0, 0]}
+      - {name: "x(zz)-x", incident: [0, 0, 1], scattered: [0, 0, 1]}
+  output: {dir: out, prefix: aln}
+```
+
+alpha(t) is the BPM sum over the bonds found once at the mean positions
+(their periodic image included), so no bond enters or leaves with the
+sharp r_cut and alpha(t) is continuous; a solid is assumed (a bond
+stretched past 1.1 r_cut is warned).  The spectra are the Welch densities
+of a = tr(alpha)/3 and of the anisotropy: I_par = 45 S_a + 4 S_g,
+I_perp = 3 S_g, the powder sum, and e_s . alpha . e_i per geometry, times
+the harmonic quantum correction x (n + 1), x = h f / kT (T from the VDOS),
+which turns a harmonic crystal's classical lines into the Stokes intensities
+(n + 1) / w of `raman`; `laser_nm` and `anti_stokes` as there,
+`quantum_correction: none` for the classical density.  The peaks are fitted
+on the classical powder density, and every column's intensity is the area
+of those fixed line shapes (NNLS), so close peaks do not leak:
+`<prefix>_raman_md.dat` (normalised as `raman`), `raman_spectrum.peaks` in
+the JSON (f0, FWHM, intensities, rho).  The second-order (two-phonon)
+Raman that the BPM's nonlinearity gives at finite T is included.  Check
+with the synthetic wurtzite AlN of docs/examples/mdspec/harmonic_raman.py:
+relative intensities and rho equal the harmonic `raman` values.
 
 ### NEMD and the decomposition of kappa (ADR-0020)
 

@@ -1361,6 +1361,14 @@ mdspec:
   #   # an alloy (atoms not of unit_cell's species) gets the q = 0 SED as a
   #   # proxy, not Raman-weighted.  Several temperatures, one run each, then:
   #   #   akitsushima mdspec --raman-shift t100/mgo_results.json t300/... --out shift
+  # raman_spectrum:          # MD Raman from alpha(t) of the BPM (ADR-0058); needs a
+  #                          # top-level polarizability: block (as for `raman`)
+  #   geometries:
+  #     - {name: "z(xx)-z", incident: [1, 0, 0], scattered: [1, 0, 0]}
+  #   quantum_correction: harmonic   # harmonic: Stokes (n+1)/w as `raman` | none
+  #   laser_nm: null         # (w_L - w)^4 with a laser wavelength
+  #   anti_stokes: false
+  #   segment_ps: auto       # resolution 1 / segment; bonds fixed at the mean positions
   output:
     dir: mdspec_output
     prefix: mgo

@@ -105,6 +105,7 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
     and returns the summary entries {'vdos': ..., 'sed': ...}."""
     tr, vc, sc = cfg["trajectory"], cfg["vdos"], cfg["sed"]
     rc = cfg.get("raman")
+    rsc = cfg.get("raman_spectrum")
     files, species = tr["files"], tr["species"]
     header = read_header(files[0], species)
     symbols, n_atoms = header.symbols, header.n_atoms
@@ -210,11 +211,23 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
         corr_r = vd.fd_response(n_r, dt) if fd else None
         welch_r = vd.Welch(n_r, rm.reducer(rctx), rc["window"], corr_r)
 
+    welch_a = actx = geos = None
+    if rsc is not None:  # MD Raman spectrum from the BPM (ADR-0058)
+        from . import raman_spectrum as rsp
+
+        fa, lat_a = mean_positions(cfg, header, int(rsc["map_frames"]))
+        actx = rsp.setup(rsc, symbols, fa @ lat_a, lat_a, log)
+        geos = rsp.geometries(rsc, lat_a)
+        n_a = vd.segment_length(n_min, dt, rsc["segment_ps"])
+        welch_a = vd.Welch(n_a, rsp.reduce, rsc["window"], detrend=True)
+
     msum = m.sum()
     ke_sum, ke_n = 0.0, 0
     for grp in groups:
         prev = None
         for cart, vel in _blocks(grp, species, chunk_bytes, skip, stride):
+            if welch_a is not None:
+                welch_a.push(rsp.channels(rsp.alpha(actx, cart), geos))
             if fd:
                 seq = cart if prev is None else np.concatenate([prev[None], cart])
                 prev = cart[-1]
@@ -241,6 +254,8 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
             welch_s.end_run()
         if welch_r is not None:
             welch_r.end_run()
+        if welch_a is not None:
+            welch_a.end_run()
 
     n_dof = 3 * n_atoms - 3
     f, d, e = welch_v.result(dt)
@@ -478,6 +493,60 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
         out["raman"] = rres
         plot_data["raman"] = (fr_ / per_thz, ry * per_thz, rres)
 
+    if welch_a is not None:
+        fa_, da, ea = welch_a.result(dt)
+        names = ["powder_par", "powder_perp", "powder"] + [g["name"] for g in geos]
+        corr = rsp.correction(fa_, t_spec, rsc["quantum_correction"], rsc["laser_nm"],
+                              rsc["anti_stokes"])
+        dens = da * corr[:, None]
+        pk = rsp.peaks(fa_, da, t_spec, rsc, ea[:, 2], dt, welch_a.n, names)
+        # normalisation as the harmonic `raman` (ADR-0049): powder columns by the powder
+        # maximum, geometry columns by the largest geometry maximum
+        sel = fa_ > 2 * (fa_[1] - fa_[0])
+        norm = dens.copy()
+        pmax = dens[sel, 2].max() if sel.any() else 1.0
+        norm[:, :3] /= pmax if pmax > 0 else 1.0
+        if geos:
+            gmax = dens[sel, 3:].max()
+            norm[:, 3:] /= gmax if gmax > 0 else 1.0
+        cm = fa_ * 33.35640951981521
+        np.savetxt(
+            f"{prefix}_raman_md.dat",
+            np.column_stack([fa_ / per_thz, cm, norm]),
+            header=f"freq_{unit} freq_cm-1 " + " ".join(names)
+            + f"  (MD Raman, BPM, {rsc['quantum_correction']} correction at "
+            f"{t_spec:.1f} K; {'anti-Stokes' if rsc['anti_stokes'] else 'Stokes'})",
+            fmt="%.8e",
+        )
+        if actx["max_stretch"] > rsp.BOND_STRETCH_WARN:
+            warnings.warn(
+                f"raman_spectrum: a fixed bond reached {actx['max_stretch']:.2f} x its r_cut "
+                "(bonds breaking or atoms diffusing? the fixed bond list assumes a solid)",
+                stacklevel=2,
+            )
+        ares = {
+            "method": "bond polarisability model, fixed bonds",
+            "n_bonds": len(actx["i"]),
+            "quantum_correction": rsc["quantum_correction"],
+            "temperature_K": t_spec,
+            "laser_nm": rsc["laser_nm"],
+            "anti_stokes": rsc["anti_stokes"],
+            "segment_ps": welch_a.n * dt * 1e-3,
+            "n_segments": welch_a.n_seg,
+            "resolution": (fa_[1] - fa_[0]) / per_thz,
+            "freq_unit": unit,
+            "max_bond_stretch": actx["max_stretch"],
+            "peaks": pk,
+        }
+        log(
+            f"[raman_spectrum] {welch_a.n_seg} segments of {ares['segment_ps']:.3g} ps; "
+            + ", ".join(f"{p['f0'] / per_thz:.4g} {unit} ({p['powder_relative']:.3g}"
+                        + (f", rho {p['rho']:.3f})" if p["rho"] is not None else ")")
+                        for p in pk[:8])
+        )
+        out["raman_spectrum"] = ares
+        plot_data["raman_spectrum"] = (fa_ / per_thz, norm, names, pk)
+
     from ..utils.optional_matplotlib import have_matplotlib
 
     if cfg["output"]["plot"] and have_matplotlib():
@@ -495,4 +564,9 @@ def run(cfg: dict, prefix: Path, log=print) -> dict:
             from .output import plot_raman
 
             plot_raman(Path(f"{prefix}_raman.png"), *plot_data["raman"], unit, per_thz)
+        if "raman_spectrum" in plot_data:
+            from .output import plot_raman_md
+
+            plot_raman_md(Path(f"{prefix}_raman_md.png"), *plot_data["raman_spectrum"], unit,
+                          per_thz, fmax)
     return out

@@ -353,6 +353,15 @@ _Avoid_: Raman spectrum (no Raman tensor weighs it; that is P6)
 The SED at q = 0 that stands in for the Gamma-set densities of an alloy,
 whose eigenvectors are not defined; labelled not Raman-weighted.
 
+**Fixed bond list** (mdspec raman_spectrum):
+The BPM bonds found once at the mean positions, with their periodic image;
+alpha(t) sums over them only, so it is continuous. Assumes a solid.
+
+**Harmonic quantum correction** (mdspec raman_spectrum):
+The factor x (n + 1), x = h f / kT, applied to the classical alpha
+spectrum; for a harmonic crystal it gives the Stokes intensities
+(n + 1) / omega of `raman`.
+
 **KK check**:
 eps' rebuilt from eps'' by Kramers-Kronig and compared with the direct
 FDT eps'; a consistency diagnostic only.
