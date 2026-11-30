@@ -132,6 +132,30 @@ def test_cmd_md_npt_smoke(tmp_path):
     assert (tmp_path / "npt_out" / "POSCAR_final_NPT").is_file()
 
 
+def test_cmd_md_nve_velocity_rescale_steps_reach_the_run(tmp_path):
+    """ADR-0056 regression: `md` with ensemble: nve accepted
+    velocity_rescale_steps and silently dropped it (NVESimulation had no
+    such parameter), so equil_steps rescaled nothing.  Now the velocities
+    are rescaled to `temperature` after each of the first steps: the thermo
+    row after the last rescaled step reads the target exactly."""
+    poscar = _al_supercell_poscar(tmp_path)
+    cfg = {
+        "structure": {"poscar": str(poscar)},
+        "potential": _LJ_POT_FITTED,
+        "md": {"ensemble": "nve", "output_dir": str(tmp_path / "nve_out"),
+              "temperature": 300.0, "timestep": 0.5, "n_steps": 5,
+              "equil_steps": 5, "velocity_rescale_steps": 5,
+              "traj_every": 100, "thermo_every": 1, "verbose": False},
+    }
+    yaml_path = tmp_path / "nve.yaml"
+    _write_yaml(yaml_path, cfg)
+    assert cmd_md(_ns(yaml_path)) == 0
+    rows = np.loadtxt(tmp_path / "nve_out" / "thermo.log", comments="#", skiprows=1)
+    t = dict(zip(rows[:, 0].astype(int), rows[:, 5]))
+    assert t[5] == pytest.approx(300.0, abs=0.01)
+    assert t[6] != pytest.approx(300.0, abs=0.01)   # production: no rescaling
+
+
 def test_cmd_relax_smoke(tmp_path):
     poscar = _al_supercell_poscar(tmp_path)
     cfg = {

@@ -1717,7 +1717,13 @@ class NVESimulation(_BaseMDSimulation):
     equil_steps  : warm-up steps (not written to trajectory / averages).
     velocities   : (N,3) [A/fs].  If None, drawn from Maxwell-Boltzmann
                    at ``temperature``.
-    temperature  : used only when ``velocities`` is None [K].
+    temperature  : the Maxwell-Boltzmann draw when ``velocities`` is None,
+                   and the target of ``velocity_rescale_steps`` [K].
+    velocity_rescale_steps : rescale the velocities to ``temperature``
+                   after each of the first this many steps (default 0:
+                   none; keep it <= equil_steps).  A run started from a
+                   minimum then begins production at ``temperature``
+                   instead of about half of it (ADR-0056).
     traj_every   : trajectory output interval [steps].
     traj_format  : "xdatcar" (default) | "extxyz" | "lammps-dump" (ADR-0034):
                    XDATCAR_<task>, traj_<task>.extxyz or traj_<task>.lammpstrj.
@@ -1766,7 +1772,8 @@ class NVESimulation(_BaseMDSimulation):
                  fix_atoms      : Optional[np.ndarray] = None,
                  timing         : bool  = False,
                  flush_every_step : bool = True,
-                 fsync_every_step : bool = False):
+                 fsync_every_step : bool = False,
+                 velocity_rescale_steps : int = 0):
 
         self.flush_every_step = bool(flush_every_step)
         self.fsync_every_step = bool(fsync_every_step)
@@ -1774,6 +1781,20 @@ class NVESimulation(_BaseMDSimulation):
         self.positions      = positions.copy()
         self.atom_types     = list(atom_types)
         self.r_cut          = r_cut
+        # ADR-0056: direct velocity rescaling to `temperature` during the
+        # first velocity_rescale_steps steps (equilibration only), as in
+        # NVTSimulation / NPTSimulation.  Without it a run started from a
+        # perfect crystal equipartitions into potential energy and settles
+        # near T/2.  It used to be accepted by `md` and silently ignored.
+        self.velocity_rescale_steps = int(velocity_rescale_steps)
+        if self.velocity_rescale_steps < 0:
+            raise ValueError(
+                "NVESimulation: velocity_rescale_steps must be >= 0, got "
+                f"{velocity_rescale_steps}.")
+        if self.velocity_rescale_steps > 0 and not (temperature > 0.0):
+            raise ValueError(
+                "NVESimulation: velocity_rescale_steps > 0 rescales to "
+                f"`temperature`, which must be > 0 (got {temperature}).")
         self._validate_md_inputs(
             timestep=timestep, n_steps=n_steps,
             equil_steps=equil_steps, traj_every=traj_every,
@@ -1996,6 +2017,17 @@ class NVESimulation(_BaseMDSimulation):
                 self.velocities *= ~self._fix_mask   # freeze constrained DoF
                 # --------------------------------------------------------
 
+                # Direct velocity rescaling during equilibration (ADR-0056):
+                # the same projection as NVTSimulation, applied to the first
+                # velocity_rescale_steps steps only (<= equil_steps is
+                # warned otherwise), so production is plain velocity Verlet.
+                if (self.velocity_rescale_steps > 0
+                        and step < self.velocity_rescale_steps):
+                    T_now = self._temperature_inst()
+                    if T_now > 1e-12:
+                        self.velocities *= np.sqrt(self.temperature / T_now)
+                        self.velocities *= ~self._fix_mask
+
                 e_kin  = self._kinetic_energy()
                 e_tot  = e_pot + e_kin
                 T_inst = self._temperature_inst()
@@ -2005,13 +2037,14 @@ class NVESimulation(_BaseMDSimulation):
                 if is_prod and not t_list:
                     # Same re-referencing as NPT, for the same reason:
                     # the summary's averages are over the production
-                    # window, so its drift should be too.  NVE does not
-                    # rescale velocities, so here this only excludes the
-                    # initial transient in which the Maxwell-Boltzmann
+                    # window, so its drift should be too.  It excludes
+                    # the initial transient in which the Maxwell-Boltzmann
                     # draw equipartitions into potential energy -- which
                     # conserves E_tot but is not what a reader asking
-                    # about integrator quality wants included.  With
-                    # equil_steps = 0 this changes nothing.
+                    # about integrator quality wants included -- and the
+                    # velocity rescaling of equilibration (ADR-0056),
+                    # which does not conserve it.  With equil_steps = 0
+                    # this changes nothing.
                     e_tot_ref = e_tot
                     drift = 0.0
                 if is_prod:

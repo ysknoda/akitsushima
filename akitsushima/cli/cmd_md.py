@@ -144,7 +144,9 @@ def cmd_md(args) -> int:
 
     if ens == "nve":
         sim = NVESimulation(**common,
-                            temperature=md_cfg.get("temperature",300.0))
+                            temperature=md_cfg.get("temperature",300.0),
+                            velocity_rescale_steps=md_cfg.get(
+                                "velocity_rescale_steps", 0))   # ADR-0056
     elif ens == "npt":
         sim = NPTSimulation(**common,
                             temperature=md_cfg.get("temperature",300.0),

@@ -228,7 +228,7 @@ difference 0.0 in the JSON and the npz), no new warnings.  Full suite:
   come without alpha (ADR-0050 decision 6), so P5 (Raman temperature
   shift) can build on the SED fits.
 - `compute_vacf_dos` users get modes per THz instead of arbitrary units.
-- Found in passing, not changed here: `md` with `ensemble: nve` ignores
-  `velocity_rescale_steps`.  `equil_steps` then rescales nothing, so a
-  run started at T relaxes to about T/2.  The 300 K measurement started
-  at 600 K for this reason.
+- Found in passing: `md` with `ensemble: nve` ignored
+  `velocity_rescale_steps`.  `equil_steps` then rescaled nothing, so a
+  run started at T relaxed to about T/2.  The 300 K measurement started
+  at 600 K for this reason.  This is fixed by ADR-0056 (0.4.0a7).
