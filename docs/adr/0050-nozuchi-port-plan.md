@@ -1,5 +1,5 @@
 ---
-status: accepted (plan agreed 2026-11-25); P1 done (ADR-0051, 0.4.0a1); P2 done (ADR-0052, 0.4.0a2); P3 done (ADR-0054, 0.4.0a5); each later stage waits for the user's go-ahead
+status: accepted (plan agreed 2026-11-25); P1 done (ADR-0051, 0.4.0a1); P2 done (ADR-0052, 0.4.0a2); P3 done (ADR-0054, 0.4.0a5); P4 done (ADR-0055, 0.4.0a6); each later stage waits for the user's go-ahead
 ---
 
 # Port of nozuchi into akitsushima: MD spectra (`mdspec`)
@@ -167,7 +167,7 @@ its own ADR (ADR-0051 onwards).
     | P1 | equivalence port: `mdspec` with XDATCAR and external modes, nozuchi YAML converter, 138 tests, Tier 2a/3a equivalence; CONTEXT.md terms merged | 0.4.0a1 |
     | P2 | integration: in-house Gamma modes (decisions 5, 10), extxyz / lammps-dump readers, `md` velocities, `born:` and response models | 0.4.0a2 |
     | P3 | nozuchi 0.3.0a1 items B1-B8 (ADR-0054) | 0.4.0a5 |
-    | P4 | VDOS and SED | 0.4.0a6 |
+    | P4 | VDOS and SED (ADR-0055) | 0.4.0a6 |
     | P5 | Raman temperature shift | 0.4.0a7 |
     | P6 | MD Raman (BPM alpha(t)) | 0.4.0a8 |
 

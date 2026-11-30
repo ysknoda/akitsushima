@@ -2,38 +2,39 @@
 ``akitsushima --dump-default <task>`` and used as defaults when no
 ``--config``/``INPUT.yaml`` is given.
 """
+
 from ..fitting import registry
 
 __all__ = [
     "_DEFAULT_FIT_CFG",
+    "_DEFAULT_FIT_CFG_BORNMAYER",
     "_DEFAULT_FIT_CFG_LJ",
     "_DEFAULT_FIT_CFG_MORSE",
-    "_DEFAULT_FIT_CFG_BORNMAYER",
     "_DEFAULT_FIT_CFG_SW",
     "_DEFAULT_FIT_CFG_TERSOFF",
-    "_FIT_CFG_TEMPLATES",
-    "_YAML_RELAX_DEFAULT",
-    "_YAML_MD_NVT_DEFAULT",
-    "_YAML_MD_NVE_DEFAULT",
-    "_YAML_MD_NPT_DEFAULT",
-    "_YAML_GCMC_DEFAULT",
-    "_YAML_NEB_DEFAULT",
-    "_YAML_PHONON_DEFAULT",
-    "_YAML_KAPPA_DEFAULT",
-    "_YAML_ELM_DEFAULT",
-    "_YAML_TSA_DEFAULT",
-    "_YAML_OSMC_DEFAULT",
-    "_YAML_ESM_DEFAULT",
-    "_YAML_ELASTIC_DEFAULT",
-    "_YAML_GRUNEISEN_DEFAULT",
-    "_YAML_QHA_DEFAULT",
-    "_YAML_DIELECTRIC_DEFAULT",
-    "_YAML_RAMAN_DEFAULT",
-    "_YAML_MDSPEC_DEFAULT",
-    "_YAML_PIEZO_DEFAULT",
-    "_YAML_NEMD_DEFAULT",
-    "_YAML_ANNEAL_DEFAULT",
     "_DUMP_MAP",
+    "_FIT_CFG_TEMPLATES",
+    "_YAML_ANNEAL_DEFAULT",
+    "_YAML_DIELECTRIC_DEFAULT",
+    "_YAML_ELASTIC_DEFAULT",
+    "_YAML_ELM_DEFAULT",
+    "_YAML_ESM_DEFAULT",
+    "_YAML_GCMC_DEFAULT",
+    "_YAML_GRUNEISEN_DEFAULT",
+    "_YAML_KAPPA_DEFAULT",
+    "_YAML_MDSPEC_DEFAULT",
+    "_YAML_MD_NPT_DEFAULT",
+    "_YAML_MD_NVE_DEFAULT",
+    "_YAML_MD_NVT_DEFAULT",
+    "_YAML_NEB_DEFAULT",
+    "_YAML_NEMD_DEFAULT",
+    "_YAML_OSMC_DEFAULT",
+    "_YAML_PHONON_DEFAULT",
+    "_YAML_PIEZO_DEFAULT",
+    "_YAML_QHA_DEFAULT",
+    "_YAML_RAMAN_DEFAULT",
+    "_YAML_RELAX_DEFAULT",
+    "_YAML_TSA_DEFAULT",
 ]
 
 # ============================================================================
@@ -51,15 +52,14 @@ __all__ = [
 # are kept as backward-compatible aliases derived from the registry, so
 # any existing code importing them from here (including this project's
 # own tests) keeps working unchanged.
-_DEFAULT_FIT_CFG            = registry.get("buckingham").default_cfg
-_DEFAULT_FIT_CFG_LJ         = registry.get("lj").default_cfg
-_DEFAULT_FIT_CFG_MORSE      = registry.get("morse").default_cfg
-_DEFAULT_FIT_CFG_BORNMAYER  = registry.get("bornmayer").default_cfg
-_DEFAULT_FIT_CFG_SW         = registry.get("sw").default_cfg
-_DEFAULT_FIT_CFG_TERSOFF    = registry.get("tersoff").default_cfg
+_DEFAULT_FIT_CFG = registry.get("buckingham").default_cfg
+_DEFAULT_FIT_CFG_LJ = registry.get("lj").default_cfg
+_DEFAULT_FIT_CFG_MORSE = registry.get("morse").default_cfg
+_DEFAULT_FIT_CFG_BORNMAYER = registry.get("bornmayer").default_cfg
+_DEFAULT_FIT_CFG_SW = registry.get("sw").default_cfg
+_DEFAULT_FIT_CFG_TERSOFF = registry.get("tersoff").default_cfg
 
-_FIT_CFG_TEMPLATES = {name: registry.get(name).default_cfg
-                     for name in registry.names()}
+_FIT_CFG_TEMPLATES = {name: registry.get(name).default_cfg for name in registry.names()}
 
 
 # ============================================================================
@@ -1274,7 +1274,7 @@ raman:
 """
 
 _YAML_MDSPEC_DEFAULT = """\
-# akitsushima  --  spectra from MD trajectories (ADR-0050, ADR-0051)
+# akitsushima  --  spectra from MD trajectories (ADR-0050, ADR-0051, ADR-0055)
 # Usage: akitsushima mdspec mdspec.yaml          (--check: run diagnostics)
 #        akitsushima mdspec nozuchi.yaml --convert-nozuchi > mdspec.yaml
 # eps(omega) = eps' - i eps'' from the total dipole M(t) by the
@@ -1325,6 +1325,23 @@ mdspec:
   # fit: {model: additive, terms: auto, use_component: all, freq_range: [1.0, 30.0]}
   #   terms: auto starts from the mode table (or the eps'' peaks); or by hand,
   #   terms: [{type: lorentz, f0: 12.0}]; use_component: iso | xx | yy | zz | all
+  # VDOS and SED (ADR-0055), from the same trajectory; dielectric: false runs
+  #   them alone (no dipole, no temperature needed).
+  # dielectric: true
+  # vdos:                    # mass-weighted |FFT v|^2, 3N - 3 modes, partials
+  #   velocities: auto       # auto | trajectory | positions (forward differences,
+  #                          # sinc^2 response divided out)
+  #   segment_ps: auto       # Welch segment = resolution 1 / segment; auto: ~8 segments
+  #   window: hann           # hann | boxcar
+  #   harmonic: auto         # with a potential: block, overlay its harmonic DOS
+  # sed:                     # spectral energy density (Thomas 2010), no eigenvectors
+  #   unit_cell: POSCAR_unit # reference lattice; an alloy keeps its sites
+  #   supercell: [4, 4, 4]   # the MD cell = S x unit_cell
+  #   q_path: [[G, [0, 0, 0]], [X, [0.5, 0, 0]]]   # every commensurate q on it
+  #   # q_points: [[0.25, 0, 0]]
+  #   segment_ps: auto
+  #   fit: true              # damped-line fits: f0, FWHM, tau = 1 / (2 pi FWHM)
+  #   harmonic: auto         # with a potential: the dispersion at the same q
   output:
     dir: mdspec_output
     prefix: mgo
@@ -1676,28 +1693,28 @@ build:
 
 
 _DUMP_MAP = {
-    "relax":  _YAML_RELAX_DEFAULT,
-    "md":     _YAML_MD_NVT_DEFAULT,
-    "nvt":    _YAML_MD_NVT_DEFAULT,
-    "nve":    _YAML_MD_NVE_DEFAULT,
-    "npt":    _YAML_MD_NPT_DEFAULT,
-    "gcmc":   _YAML_GCMC_DEFAULT,
-    "neb":    _YAML_NEB_DEFAULT,
-    "tsa":    _YAML_TSA_DEFAULT,
-    "osmc":   _YAML_OSMC_DEFAULT,
-    "esm":    _YAML_ESM_DEFAULT,
+    "relax": _YAML_RELAX_DEFAULT,
+    "md": _YAML_MD_NVT_DEFAULT,
+    "nvt": _YAML_MD_NVT_DEFAULT,
+    "nve": _YAML_MD_NVE_DEFAULT,
+    "npt": _YAML_MD_NPT_DEFAULT,
+    "gcmc": _YAML_GCMC_DEFAULT,
+    "neb": _YAML_NEB_DEFAULT,
+    "tsa": _YAML_TSA_DEFAULT,
+    "osmc": _YAML_OSMC_DEFAULT,
+    "esm": _YAML_ESM_DEFAULT,
     "phonon": _YAML_PHONON_DEFAULT,
-    "kappa":  _YAML_KAPPA_DEFAULT,
+    "kappa": _YAML_KAPPA_DEFAULT,
     "elastic": _YAML_ELASTIC_DEFAULT,
     "gruneisen": _YAML_GRUNEISEN_DEFAULT,
-    "qha":    _YAML_QHA_DEFAULT,
+    "qha": _YAML_QHA_DEFAULT,
     "dielectric": _YAML_DIELECTRIC_DEFAULT,
-    "raman":  _YAML_RAMAN_DEFAULT,
+    "raman": _YAML_RAMAN_DEFAULT,
     "mdspec": _YAML_MDSPEC_DEFAULT,
-    "piezo":  _YAML_PIEZO_DEFAULT,
-    "nemd":   _YAML_NEMD_DEFAULT,
-    "bte":    _YAML_BTE_DEFAULT,
-    "mlip":   _YAML_ELM_DEFAULT,
+    "piezo": _YAML_PIEZO_DEFAULT,
+    "nemd": _YAML_NEMD_DEFAULT,
+    "bte": _YAML_BTE_DEFAULT,
+    "mlip": _YAML_ELM_DEFAULT,
     "dataset": _YAML_DATASET_DEFAULT,
     "anneal": _YAML_ANNEAL_DEFAULT,
     "build": _YAML_BUILD_DEFAULT,

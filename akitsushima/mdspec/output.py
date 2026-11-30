@@ -206,3 +206,65 @@ def plot(
         a.grid(ls=":", lw=0.5)
     fig.savefig(path, dpi=150)
     plt.close(fig)
+
+
+def plot_vdos(path: Path, freq, dos, names, harmonic, unit: str, freq_max=None) -> None:
+    """VDOS (ADR-0055): (a) total with its error band and the harmonic overlay,
+    (b) the partials per species (and per unit-cell site when mapped)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(2, 1, figsize=(9, 8), sharex=True, constrained_layout=True)
+    ax[0].plot(freq, dos[:, 0], color="k", lw=1.2, label="MD (mass-weighted)")
+    if harmonic is not None:
+        ax[0].plot(freq, harmonic, color="C3", lw=1.0, ls="--",
+                   label="harmonic (same potential, same segment)")
+    ax[0].set(ylabel=f"modes per {unit}", title="(a) vibrational density of states")
+    for j, nm in enumerate(names[1:], start=1):
+        ax[1].plot(freq, dos[:, j], lw=0.9, ls="-" if not nm.startswith("site") else ":",
+                   label=nm)
+    ax[1].set(xlabel=f"frequency ({unit})", ylabel=f"modes per {unit}",
+              title="(b) partial VDOS (they sum to the total per group kind)")
+    for a in ax:
+        a.legend(fontsize=8)
+        a.grid(ls=":", lw=0.5)
+        a.set_xlim(0, freq_max or freq[-1])
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def plot_sed(
+    path: Path, freq, sed, dist, labels, peaks, harmonic, unit: str, freq_max=None
+) -> None:
+    """SED along the q-path (ADR-0055): log colour map, fitted peaks (white)
+    and the harmonic frequencies (red) at every commensurate q."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    dist = np.asarray(dist, float)
+    if len(dist) > 1:
+        mid = 0.5 * (dist[1:] + dist[:-1])
+        edges = np.concatenate([[dist[0] - (mid[0] - dist[0])], mid,
+                                [dist[-1] + (dist[-1] - mid[-1])]])
+    else:
+        edges = np.array([-0.5, 0.5])
+    fe = np.concatenate([freq - 0.5 * (freq[1] - freq[0]), [freq[-1] + 0.5 * (freq[1] - freq[0])]])
+    z = np.log10(np.maximum(sed, sed.max() * 1e-5))
+    fig, ax = plt.subplots(figsize=(9, 6), constrained_layout=True)
+    mesh = ax.pcolormesh(edges, fe, z, cmap="viridis", shading="flat")
+    fig.colorbar(mesh, ax=ax, label=f"log10 SED (modes per {unit})")
+    if harmonic is not None:
+        for d, h in zip(dist, harmonic):
+            ax.plot(np.full(len(h), d), h, "_", color="C3", ms=10, mew=1.5)
+    for iq, f0 in peaks or []:  # (q index, peak frequency in `unit`)
+        ax.plot(dist[iq], f0, "o", mfc="none", mec="w", ms=4)
+    ax.set_xticks([dist[i] for i, _ in labels])
+    ax.set_xticklabels([s for _, s in labels])
+    ax.set(ylabel=f"frequency ({unit})", xlim=(edges[0], edges[-1]), ylim=(0, freq_max or fe[-1]),
+           title="SED (circles: fitted peaks; red bars: harmonic)")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)

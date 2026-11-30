@@ -322,6 +322,27 @@ The error reported as `*_err`: the pooled block error for one run, the
 larger of block and run-to-run below 5 runs, the run-to-run error from 5
 runs on.
 
+**VDOS** (mdspec):
+The mass-weighted Welch average of |FFT v|^2 over the atoms, in modes per
+frequency, integrating to 3N - 3 (centre-of-mass motion removed);
+classical, no quantum correction. Partials per species or unit-cell site
+sum to it.
+_Avoid_: phonon DOS (that is the harmonic one, `phonon`)
+
+**SED** (mdspec):
+Spectral energy density without eigenvectors (Thomas et al. 2010) at a
+q-point commensurate with the MD cell, in modes per frequency at that q;
+a peak's area is about its degeneracy.
+
+**Reference lattice** (mdspec SED):
+The unit cell whose sites the atoms are mapped onto by position only, so
+an alloy is analysed on its virtual-crystal sites.
+
+**Resolution-limited / unresolved peak** (mdspec SED):
+Resolution-limited: the fitted FWHM is within 2 sigma of zero, so no
+lifetime is given (widths below one bin can still be measured). Unresolved: more than one harmonic branch lies under
+the peak, so its width is not a linewidth.
+
 **KK check**:
 eps' rebuilt from eps'' by Kramers-Kronig and compared with the direct
 FDT eps'; a consistency diagnostic only.
