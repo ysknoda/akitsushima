@@ -56,6 +56,22 @@ def to_internal(cfg: dict) -> dict:
     if raw.get("forces") == "trajectory":  # forces of an extxyz / LAMMPS dump (ADR-0052)
         files = (raw.get("trajectory") or {}).get("files")
         raw["forces"] = {"files": [files] if isinstance(files, str) else list(files or [])}
+    if cfg.get("polarizability") is not None:  # ADR-0058: shared with `raman`
+        rs = raw.get("raman_spectrum")
+        if rs is None or rs is False:
+            warnings.warn(
+                "polarizability: is used by mdspec.raman_spectrum only; it is ignored here",
+                stacklevel=2,
+            )
+        else:
+            rs = {} if rs is True else dict(rs)
+            if "polarizability" in rs:
+                raise ConfigError(
+                    "give the BPM as the top-level polarizability: block, not inside "
+                    "mdspec.raman_spectrum"
+                )
+            rs["polarizability"] = copy.deepcopy(cfg["polarizability"])
+            raw["raman_spectrum"] = rs
     born = cfg.get("born") or {}
     if not isinstance(born, dict):
         raise ConfigError("born must be a mapping")

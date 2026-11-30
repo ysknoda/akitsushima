@@ -306,3 +306,34 @@ def plot_raman(path: Path, freq, dens, res: dict, unit: str, per_thz: float) -> 
     ax.grid(ls=":", lw=0.5)
     fig.savefig(path, dpi=150)
     plt.close(fig)
+
+
+def plot_raman_md(path: Path, freq, norm, names, peaks, unit: str, per_thz, freq_max=None):
+    """MD Raman spectrum (ADR-0058): (a) powder, parallel and perpendicular,
+    (b) the polarisation geometries; fitted peaks marked."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    n_geo = len(names) - 3
+    fig, ax = plt.subplots(2 if n_geo else 1, 1, figsize=(9, 8 if n_geo else 4.5),
+                           sharex=True, constrained_layout=True, squeeze=False)
+    ax = ax[:, 0]
+    for k, lab in ((2, "powder"), (0, "parallel"), (1, "perpendicular")):
+        ax[0].plot(freq, norm[:, k], lw=1.4 if k == 2 else 0.9, label=lab)
+    for p in peaks:
+        ax[0].axvline(p["f0"] / per_thz, color="0.6", ls=":", lw=0.8)
+    ax[0].set(ylabel="intensity (powder max = 1)",
+              title="(a) MD Raman, bond polarisability model, harmonic quantum correction")
+    if n_geo:
+        for k in range(n_geo):
+            ax[1].plot(freq, norm[:, 3 + k], lw=1.0, label=names[3 + k])
+        ax[1].set(ylabel="intensity (largest geometry = 1)", title="(b) geometries")
+    ax[-1].set(xlabel=f"frequency ({unit})")
+    for a in ax:
+        a.legend(fontsize=8)
+        a.grid(ls=":", lw=0.5)
+        a.set_xlim(0, freq_max or freq[-1])
+    fig.savefig(path, dpi=150)
+    plt.close(fig)

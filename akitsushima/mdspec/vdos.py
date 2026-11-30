@@ -126,12 +126,13 @@ class Welch:
     finite-difference velocities).
     """
 
-    def __init__(self, n: int, reduce, window: str = "hann", correct=None):
+    def __init__(self, n: int, reduce, window: str = "hann", correct=None, detrend=False):
         self.n, self.hop = int(n), max(1, int(n) // 2)
         self.w = taper(window, self.n)
         self.window = window
         self.reduce = reduce
         self.correct = correct
+        self.detrend = bool(detrend)  # subtract each segment's mean (ADR-0058: alpha)
         self.buf = None
         self.sum = self.sumsq = None
         self.n_seg = 0
@@ -150,6 +151,8 @@ class Welch:
 
     def _segment(self, seg: np.ndarray) -> None:
         n = self.n
+        if self.detrend:
+            seg = seg - seg.mean(axis=0)
         xw = seg * self.w.reshape((n,) + (1,) * (seg.ndim - 1))
         if np.iscomplexobj(seg):
             spec = np.abs(fft(xw, axis=0)) ** 2

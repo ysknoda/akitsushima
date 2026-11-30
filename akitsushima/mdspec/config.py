@@ -66,6 +66,7 @@ SCHEMA = {
     "vdos": None,
     "sed": None,
     "raman": None,  # ADR-0057
+    "raman_spectrum": None,  # ADR-0058
 }
 
 BORN_SCHEMA = {
@@ -121,6 +122,17 @@ RAMAN_SCHEMA = {
     "map_tolerance": 0.6,
     "map_frames": 200,
     "prominence": 0.05,  # proxy (alloy) peaks below this fraction are not fitted
+}
+RAMAN_SPECTRUM_SCHEMA = {
+    "polarizability": REQUIRED,  # the BPM block (akitsushima YAML: top-level polarizability:)
+    "geometries": None,  # [{name, incident, scattered, basis: cartesian | lattice}]
+    "laser_nm": None,
+    "anti_stokes": False,
+    "quantum_correction": "harmonic",  # harmonic | none
+    "segment_ps": "auto",
+    "window": "hann",
+    "map_frames": 200,
+    "prominence": 0.02,
 }
 FIT_SCHEMA = {
     "model": "additive",
@@ -279,9 +291,10 @@ def validate(raw: dict, base_dir: str | Path = ".") -> dict:
         for key in ("modes", "forces", "fit", "epsilon_inf"):
             if cfg[key] is not None:
                 raise ConfigError(f"{key} needs dielectric: true (the permittivity analysis)")
-        if cfg["vdos"] is None and cfg["sed"] is None and cfg["raman"] is None:
+        if all(cfg[k] is None for k in ("vdos", "sed", "raman", "raman_spectrum")):
             raise ConfigError(
-                "dielectric: false and none of vdos, sed, raman: nothing to compute"
+                "dielectric: false and none of vdos, sed, raman, raman_spectrum: "
+                "nothing to compute"
             )
     _vibration(cfg, base)
 
@@ -354,7 +367,11 @@ def _vibration(cfg: dict, base: Path) -> None:
 
     v, sd = cfg["vdos"], cfg["sed"]
     _raman(cfg, base)
-    if v is True or (v is None and (sd is not None or cfg["raman"] is not None)):
+    _raman_spectrum(cfg, base)
+    if v is True or (
+        v is None
+        and (sd is not None or cfg["raman"] is not None or cfg["raman_spectrum"] is not None)
+    ):
         v = {}
     if v is False:
         v = None
@@ -423,6 +440,59 @@ def _raman(cfg: dict, base: Path) -> None:
     r["prominence"] = _number(r["prominence"], "raman.prominence", minimum=0, strict=True,
                               maximum=1)
     cfg["raman"] = r
+
+
+def _raman_spectrum(cfg: dict, base: Path) -> None:
+    """The raman_spectrum block (ADR-0058); it implies vdos (T of the correction)."""
+    from .vdos import WINDOWS
+
+    r = cfg["raman_spectrum"]
+    if r is None or r is False:
+        cfg["raman_spectrum"] = None
+        return
+    r = _merge(RAMAN_SPECTRUM_SCHEMA, {} if r is True else r, "raman_spectrum")
+    pol = r["polarizability"]
+    if not isinstance(pol, dict):
+        raise ConfigError("raman_spectrum needs a polarizability: block (BPM bonds)")
+    pol = copy.deepcopy(pol)
+    if pol.get("params_file"):
+        pol["params_file"] = _path(base, pol["params_file"])
+    r["polarizability"] = pol
+    if r["geometries"] is not None:
+        if not isinstance(r["geometries"], list):
+            raise ConfigError("raman_spectrum.geometries must be a list")
+        names = []
+        for g in r["geometries"]:
+            if not isinstance(g, dict) or not {"name", "incident", "scattered"} <= set(g) or (
+                set(g) - {"name", "incident", "scattered", "basis"}
+            ):
+                raise ConfigError(
+                    "raman_spectrum.geometries: each entry needs name, incident and "
+                    f"scattered (basis optional); got {g!r}"
+                )
+            if str(g.get("basis", "cartesian")).lower() not in ("cartesian", "lattice"):
+                raise ConfigError(f"raman_spectrum.geometries[{g['name']}]: basis "
+                                  "cartesian or lattice")
+            names.append(str(g["name"]))
+        reserved = {"powder", "powder_par", "powder_perp"}
+        if len(set(names)) != len(names) or reserved & set(names):
+            raise ConfigError(f"raman_spectrum.geometries: names must be unique and not "
+                              f"{sorted(reserved)}")
+    if r["laser_nm"] is not None:
+        r["laser_nm"] = _number(r["laser_nm"], "raman_spectrum.laser_nm", minimum=0,
+                                strict=True)
+    if not isinstance(r["anti_stokes"], bool):
+        raise ConfigError("raman_spectrum.anti_stokes must be true or false")
+    if r["quantum_correction"] not in ("harmonic", "none"):
+        raise ConfigError("raman_spectrum.quantum_correction must be harmonic or none")
+    r["segment_ps"] = _segment(r["segment_ps"], "raman_spectrum.segment_ps")
+    if r["window"] not in WINDOWS:
+        raise ConfigError(f"raman_spectrum.window must be one of {list(WINDOWS)}")
+    r["map_frames"] = _number(r["map_frames"], "raman_spectrum.map_frames", integer=True,
+                              minimum=1)
+    r["prominence"] = _number(r["prominence"], "raman_spectrum.prominence", minimum=0,
+                              strict=True, maximum=1)
+    cfg["raman_spectrum"] = r
 
 
 def _dielectric(cfg: dict, base: Path) -> None:
