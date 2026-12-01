@@ -1224,6 +1224,8 @@ dielectric:
   #   fwhm_cm: 3.0              # Lorentzian FWHM; or a list, one per
   #                             # optical mode in ascending frequency
   #   grid: {max: 35.0, step: 0.015}   # default 1.5 x highest LO, FWHM / 6
+  #   load_bte: ./bte_output    # BTE widths at Gamma instead (ADR-0060),
+  #   temperature: 300.0        #   at this T; fwhm_cm is then the fallback
 """
 
 _YAML_RAMAN_DEFAULT = """\
@@ -1281,6 +1283,10 @@ raman:
   # laser_nm: 532.0          # (w_L - w)^4 only when given
   anti_stokes: false
   fwhm_cm:     3.0           # Lorentzian FWHM, cm^-1 (display default)
+  # load_bte: ./bte_output    # widths 2 (gamma_3ph + gamma_iso) at Gamma from a
+  #                           # bte run of this POSCAR + potential (ADR-0060);
+  #                           # T interpolated between its temperatures;
+  #                           # fwhm_cm only for modes without a width
   degeneracy_cm: 0.1         # one degenerate set within this
   # grid: {min: 0.0, max: 700.0, step: 0.5}
   geometries:                # e_i, e_s; basis cartesian (default) or lattice

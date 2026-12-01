@@ -162,10 +162,11 @@ def thermal_factor(
 
 
 def lorentzian(
-    grid: np.ndarray, centres: np.ndarray, weights: np.ndarray, fwhm: float
+    grid: np.ndarray, centres: np.ndarray, weights: np.ndarray, fwhm
 ) -> np.ndarray:
-    """Sum of area-normalised Lorentzians of full width ``fwhm``."""
-    hw = 0.5 * fwhm
+    """Sum of area-normalised Lorentzians of full width ``fwhm`` (one value,
+    or one per centre)."""
+    hw = 0.5 * np.asarray(fwhm, dtype=float)
     x = grid[:, None] - centres[None, :]
     return (hw / np.pi / (x**2 + hw**2)) @ weights
 
@@ -283,7 +284,9 @@ def spectrum_columns(
 ) -> dict:
     """Broadened spectra of one raman_modes result on ``grid``: powder
     total / par / perp and one column per geometry, each weighted by the
-    thermal factor; divided by ``per_atom`` when given."""
+    thermal factor; divided by ``per_atom`` when given.  A set with a
+    ``fwhm_cm`` of its own (BTE linewidths, ADR-0060) uses it instead of
+    ``fwhm``."""
     rows = [
         r
         for r in result["sets"]
@@ -301,7 +304,8 @@ def spectrum_columns(
     for g in result["geometries"]:
         cols[g["name"]] = np.array([r["geometry"][g["name"]] for r in rows])
     scale = 1.0 / per_atom if per_atom else 1.0
-    return {k: scale * lorentzian(grid, w, v * t, fwhm) for k, v in cols.items()}
+    g = np.array([r.get("fwhm_cm", fwhm) for r in rows])
+    return {k: scale * lorentzian(grid, w, v * t, g) for k, v in cols.items()}
 
 
 def auto_supercell(lattice, r_cut: float, z_fixed: bool = False, skin: float = 0.5) -> list:

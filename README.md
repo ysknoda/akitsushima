@@ -226,6 +226,11 @@
 > figure in the file format of `mdspec`, so harmonic and MD spectra
 > overlay directly.
 >
+> 0.4.0a11 (ADR-0060): `raman` and `dielectric.spectrum` take their
+> linewidths from a `bte` run (`load_bte`): FWHM = 2 (gamma_3ph +
+> gamma_isotope) of each Gamma mode, interpolated in temperature.
+> `bte_results.json` now records the input hash.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -691,6 +696,18 @@ raman_spectrum.png.  With `born:` the LO frequencies along x, y, z are
 listed (the electro-optic LO intensity term is not included).  VASP
 finite-difference Raman tensors and the BPM fit follow in the next stage
 (ADR-0046).
+
+**Linewidths from `bte` (ADR-0060).**  `raman.load_bte: ./bte_output` (and
+`dielectric.spectrum.load_bte` with `temperature`) broadens every mode
+with its own FWHM = 2 (gamma_3ph + gamma_isotope) at Gamma from a `bte`
+run of the same POSCAR and potential (checked by input hash; bte runs
+before 0.4.0a11 have none and must be rerun).  gamma_3ph is linearly
+interpolated between the bte temperatures; a temperature outside them is
+refused.  Modes are matched by index; the largest frequency difference
+is reported (warned above 0.05 THz, e.g. after a pre-relaxation that bte
+did not do: use `pre_relax: false` on a relaxed POSCAR).  Modes without
+a bte width keep `fwhm_cm`.  One structure only (an alloy's widths come
+from `mdspec`).
 
 ### MD spectra: permittivity from M(t) (ADR-0050, ADR-0051)
 

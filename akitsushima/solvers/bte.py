@@ -781,7 +781,9 @@ class BTECalculator:
     #  output
     # ------------------------------------------------------------------
 
-    def save_results(self, output_dir: str, settings: dict | None = None) -> None:
+    def save_results(
+        self, output_dir: str, settings: dict | None = None, input_hash: str | None = None
+    ) -> None:
         """bte_results.json, bte_modes.npz, cumulative CSVs, plots."""
         import json
 
@@ -806,6 +808,8 @@ class BTECalculator:
         }
         if settings:
             out["settings"] = settings
+        if input_hash is not None:  # load_bte of raman / dielectric (ADR-0060)
+            out["input_hash"] = input_hash
         with open(os.path.join(output_dir, "bte_results.json"), "w") as fh:
             json.dump(out, fh, indent=2, default=_json_default)
         np.savez(
@@ -862,6 +866,84 @@ class BTECalculator:
 # ======================================================================
 #  helpers
 # ======================================================================
+
+
+BTE_WIDTH_FREQ_TOL_THZ = 0.05  # Gamma frequencies of bte vs this run
+
+
+def gamma_linewidths(bte_dir: str, input_hash: str, temperature: float) -> dict:
+    """FWHM of the Gamma bands of a ``bte`` run at ``temperature`` (ADR-0060).
+
+    FWHM = 2 (gamma_3ph(T) + gamma_isotope), phono3py's half widths in THz
+    (ADR-0042); the boundary term is left out (it vanishes with the group
+    velocity at Gamma).  gamma_3ph is linearly interpolated between the
+    run's temperatures; a temperature outside them is refused.  The run
+    must have this structure and potential (input hash).
+
+    Returns frequencies_THz and fwhm_THz of the Gamma bands (ascending, as
+    the bte eigensolver gives them) and the provenance.
+    """
+    import json
+
+    path = os.path.join(bte_dir, "bte_results.json")
+    if not os.path.isfile(path):
+        raise ValueError(f"load_bte: {path} not found")
+    meta = json.load(open(path))
+    h = meta.get("input_hash")
+    if h is None:
+        raise ValueError(
+            f"load_bte: {bte_dir} was written before 0.4.0a11 and has no input "
+            "hash; rerun bte"
+        )
+    if h != input_hash:
+        raise ValueError(
+            f"load_bte: {bte_dir} was computed for another structure or "
+            "potential (input hash differs)"
+        )
+    d = np.load(os.path.join(bte_dir, "bte_modes.npz"))
+    if not np.allclose(d["q_frac_ir"][0], 0.0):
+        raise ValueError(f"load_bte: the first q point of {bte_dir} is not Gamma")
+    T = np.asarray(d["temperatures_K"], dtype=float)
+    g3 = np.asarray(d["gamma_THz"], dtype=float)[:, 0, :]  # (nT, nb)
+    t = float(temperature)
+    if t < T.min() - 1e-9 or t > T.max() + 1e-9:
+        raise ValueError(
+            f"load_bte: temperature {t:g} K is outside the bte run's "
+            f"{T.min():g}-{T.max():g} K; add it to bte.temperatures"
+        )
+    o = np.argsort(T)
+    g = np.array([np.interp(t, T[o], g3[o, b]) for b in range(g3.shape[1])])
+    giso = np.asarray(d["gamma_isotope_THz"], dtype=float)[0]
+    return {
+        "frequencies_THz": np.asarray(d["frequencies_THz"], dtype=float)[0],
+        "fwhm_THz": 2.0 * (g + giso),
+        "dir": bte_dir,
+        "temperature_K": t,
+        "interpolated": bool(np.min(np.abs(T - t)) > 1e-9),
+        "bte_temperatures_K": T.tolist(),
+        "occupation": meta.get("occupation"),
+        "mesh": meta.get("mesh"),
+        "sigma_THz": meta.get("sigma_THz"),
+    }
+
+
+def widths_for_modes(bw: dict, freqs_thz, fallback_thz: float) -> tuple:
+    """Per-mode FWHM (THz) for modes of ascending frequency ``freqs_thz``
+    (all 3N, acoustic included) from :func:`gamma_linewidths`.  Modes are
+    matched by index; a width of zero (no decay channel on the mesh, or an
+    acoustic mode) takes ``fallback_thz``.  Returns (fwhm, n_fallback,
+    largest frequency difference)."""
+    f = np.asarray(freqs_thz, dtype=float)
+    fb = bw["frequencies_THz"]
+    if len(f) != len(fb):
+        raise ValueError(
+            f"load_bte: {len(fb)} bands at Gamma in {bw['dir']}, {len(f)} modes "
+            "here (another cell)"
+        )
+    w = np.array(bw["fwhm_THz"], dtype=float)
+    zero = ~(w > 0)
+    w[zero] = fallback_thz
+    return w, int(zero.sum()), float(np.max(np.abs(f - fb)))
 
 
 def _little_group(rots, q_frac, lattice):

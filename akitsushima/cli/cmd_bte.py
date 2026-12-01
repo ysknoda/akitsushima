@@ -16,6 +16,7 @@ from .common import (
     _check_structure,
     _check_yaml,
     _cli_force_fn,
+    _input_hash,
     _print_header,
     _print_output_files,
     _print_results_header,
@@ -175,7 +176,11 @@ def cmd_bte(args) -> int:
     if is_root:
         settings = {k: v for k, v in sec.items() if k != "verbose"}
         settings["nac"] = born is not None
-        bc.save_results(out_dir, settings=settings)
+        bc.save_results(
+            out_dir,
+            settings=settings,
+            input_hash=_input_hash(pos["lattice"], pos["positions"], types, pot_cfg),
+        )
         _print_results_header("bte")
         print(
             f"  {res['n_irreducible_q']} irreducible q points, fc3 "
