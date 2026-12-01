@@ -1,5 +1,6 @@
 """``akitsushima phonon`` -- phonon dispersion/DOS/Debye-temperature/free-
-energy calculation from a YAML config.
+energy calculation from a YAML config; also the two-phonon DOS and the
+atomic displacement parameters U_ij (ADR-0061).
 """
 import json
 import os
@@ -133,13 +134,25 @@ def cmd_phonon(args) -> int:
             cutoff_THz=float(th_cfg.get("cutoff_THz", 1e-3)), verbose=verbose)
         t_sections.append(("Thermal properties", _time.perf_counter()-t0))
 
+    extra = {}
+    tp_cfg = ph_cfg.get("two_phonon_dos")
+    if tp_cfg:
+        t0 = _time.perf_counter()
+        extra["two_phonon_dos"] = _two_phonon(calc, tp_cfg, output_dir)
+        t_sections.append(("Two-phonon DOS", _time.perf_counter() - t0))
+    adp_cfg = ph_cfg.get("adp")
+    if adp_cfg:
+        t0 = _time.perf_counter()
+        extra["adp"] = _adp(calc, adp_cfg, output_dir)
+        t_sections.append(("ADP U_ij", _time.perf_counter() - t0))
+
     t0 = _time.perf_counter()
     calc.save_results(output_dir=output_dir, verbose=verbose)
     if thermal is not None:
         _write_thermal_dat(os.path.join(output_dir, "thermal_properties.dat"),
                            thermal, calc.N_basis)
     _write_phonon_json(os.path.join(output_dir, "phonon_results.json"), calc,
-                       pot_cfg, supercell, ph_cfg, T_D, F_phonon, thermal)
+                       pot_cfg, supercell, ph_cfg, T_D, F_phonon, thermal, extra)
     t_sections.append(("Save results", _time.perf_counter()-t0))
 
     _print_results_header("phonon")
@@ -178,9 +191,116 @@ def cmd_phonon(args) -> int:
                   f"{thermal['S_kB_per_atom'][k]:9.4f} "
                   f"{thermal['Cv_kB_per_atom'][k]:9.4f} {thermal['theta_D_K'][k]:12.1f}")
 
+    if "two_phonon_dos" in extra:
+        tp = extra["two_phonon_dos"]
+        print(f"\n[Two-phonon DOS]  q_mesh {tp['q_mesh']}, T {tp['temperature_K']:g} K, "
+              f"smearing {tp['smearing_cm']:g} cm^-1")
+        print(f"  (q, -q) pairs up to {tp['max_frequency_cm']:.1f} cm^-1; "
+              "no intensities, no selection rules")
+    if "adp" in extra:
+        a = extra["adp"]
+        print(f"\n[ADP]  q_mesh {a['q_mesh']}  (U_iso in A^2; B = 8 pi^2 U_iso)")
+        for it, T in enumerate(a["temperatures_K"]):
+            print(f"  T = {T:7.1f} K : " + " ".join(
+                f"{t}{k + 1} {u:.5f}" for k, (t, u) in
+                enumerate(zip(calc.atom_types, a["U_iso_A2"][it]))))
+        if "half_mesh_rel_change" in a:
+            print(f"  half mesh {a['half_mesh']}: largest relative change of U_iso "
+                  f"{a['half_mesh_rel_change']:.2%}")
+            if a["half_mesh_rel_change"] > ADP_MESH_WARN:
+                print(f"  WARNING: U_iso changes by more than {ADP_MESH_WARN:.0%} "
+                      "from the half mesh; increase adp.q_mesh")
+        if a["n_imaginary"]:
+            print(f"  WARNING: {a['n_imaginary']} imaginary modes on the mesh left out")
+
     _print_output_files(output_dir)
     _print_timing_summary(t_sections, sum(t for _,t in t_sections))
     return 0
+
+
+ADP_MESH_WARN = 0.02     # relative change of U_iso from the half mesh (ADR-0061)
+_TP_KEYS = {"q_mesh", "temperature", "smearing", "freq_max", "n_points", "difference"}
+_ADP_KEYS = {"q_mesh", "temperatures", "check_mesh", "cutoff_THz"}
+
+
+def _section(cfg, keys, name) -> dict:
+    cfg = {} if cfg is True else cfg
+    if not isinstance(cfg, dict):
+        raise ValueError(f"phonon.{name}: give true or a mapping")
+    unknown = set(cfg) - keys
+    if unknown:
+        raise ValueError(f"phonon.{name}: unknown keys {sorted(unknown)}")
+    return cfg
+
+
+def _two_phonon(calc, cfg, out_dir) -> dict:
+    """two_phonon_dos.dat (+ png); returns the JSON entry (ADR-0061)."""
+    cfg = _section(cfg, _TP_KEYS, "two_phonon_dos")
+    r = calc.two_phonon_dos(q_mesh=cfg.get("q_mesh", 20),
+                            temperature=float(cfg.get("temperature", 300.0)),
+                            smearing=float(cfg.get("smearing", 5.0)),
+                            freq_max=cfg.get("freq_max"),
+                            n_points=int(cfg.get("n_points", 1000)),
+                            difference=bool(cfg.get("difference", False)))
+    cols = ["total", "overtone", "combination"] + (
+        ["difference"] if "difference" in r else [])
+    hdr = (f"(q, -q) two-phonon DOS, states / cm^-1 / cell, q-mesh {r['q_mesh']} "
+           f"(Gamma-centred), T = {r['temperature_K']:g} K weights (n + 1)(n' + 1)"
+           + (" [difference: n (n' + 1)]" if "difference" in r else "")
+           + f", Gaussian sigma {r['smearing_cm']:g} cm^-1; {r['note']}\n"
+           "freq_cm " + " ".join(cols))
+    np.savetxt(os.path.join(out_dir, "two_phonon_dos.dat"),
+               np.column_stack([r["frequencies_cm"]] + [r[c] for c in cols]),
+               header=hdr, fmt="%.8e")
+    _plot_two_phonon(os.path.join(out_dir, "two_phonon_dos.png"), r, cols)
+    w = r["frequencies_cm"][r["total"] > 1e-6 * r["total"].max()]
+    return {k: r[k] for k in ("q_mesh", "n_q", "temperature_K", "smearing_cm",
+                              "n_imaginary", "n_pairs_per_q", "note")} | {
+        "max_frequency_cm": float(w.max()) if len(w) else 0.0,
+        "columns": cols}
+
+
+def _plot_two_phonon(path, r, cols) -> None:
+    from ..utils.optional_matplotlib import have_matplotlib, plt
+
+    if not have_matplotlib():
+        return
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for c in cols:
+        ax.plot(r["frequencies_cm"], r[c], lw=1.4 if c == "total" else 0.9, label=c)
+    ax.set_xlabel("frequency (cm$^{-1}$)")
+    ax.set_ylabel("two-phonon DOS (states / cm$^{-1}$ / cell)")
+    ax.set_title(f"(q, -q) pairs, T = {r['temperature_K']:g} K (no intensities)")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def _adp(calc, cfg, out_dir) -> dict:
+    """adp.dat; returns the JSON entry (ADR-0061)."""
+    cfg = _section(cfg, _ADP_KEYS, "adp")
+    T = cfg.get("temperatures", [0.0, 100.0, 200.0, 300.0, 400.0, 500.0])
+    r = calc.thermal_displacements(np.atleast_1d(np.asarray(T, float)),
+                                   q_mesh=cfg.get("q_mesh", 20),
+                                   cutoff_THz=float(cfg.get("cutoff_THz", 1e-3)),
+                                   check_mesh=bool(cfg.get("check_mesh", True)))
+    rows = []
+    for it, t in enumerate(r["temperatures_K"]):
+        for k, sp in enumerate(calc.atom_types):
+            u = r["U_A2"][it, k]
+            rows.append(f"{t:10.3f} {k + 1:5d} {sp:>3} " + " ".join(
+                f"{v:.8e}" for v in (u[0, 0], u[1, 1], u[2, 2], u[1, 2], u[0, 2],
+                                     u[0, 1], r["U_iso_A2"][it, k], r["B_A2"][it, k]))
+                        + "\n")
+    with open(os.path.join(out_dir, "adp.dat"), "w") as fh:
+        fh.write(f"# Atomic displacement parameters (harmonic), A^2, Cartesian; "
+                 f"q-mesh {r['q_mesh']} Gamma-centred, modes <= {r['cutoff_THz']} THz "
+                 "left out\n# T_K atom species U11 U22 U33 U23 U13 U12 U_iso B\n")
+        fh.writelines(rows)
+    out = {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in r.items()}
+    out["mesh_warning"] = bool(r.get("half_mesh_rel_change", 0.0) > ADP_MESH_WARN)
+    return out
 
 
 def _write_thermal_dat(path, th, n_atoms) -> None:
@@ -199,7 +319,7 @@ def _write_thermal_dat(path, th, n_atoms) -> None:
 
 
 def _write_phonon_json(path, calc, pot_cfg, supercell, ph_cfg, T_D,
-                       F_phonon, thermal) -> None:
+                       F_phonon, thermal, extra=None) -> None:
     """phonon_results.json (ADR-0018, Q25): settings, input hash and the
     scalar / tabulated results.  Rank 0 only."""
     from ..utils.mpi import _mpi_rank
@@ -221,5 +341,6 @@ def _write_phonon_json(path, calc, pot_cfg, supercell, ph_cfg, T_D,
     if thermal is not None:
         out["thermal"] = {k: (v.tolist() if isinstance(v, np.ndarray) else v)
                           for k, v in thermal.items()}
+    out.update(extra or {})
     with open(path, "w") as fh:
         json.dump(out, fh, indent=1, default=float)

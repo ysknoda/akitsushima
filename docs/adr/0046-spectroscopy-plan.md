@@ -1,5 +1,5 @@
 ---
-status: accepted (plan agreed 2026-11-24; decisions 5, 15 and 17 revised 2026-11-25 by ADR-0050); S1 done (ADR-0049, 0.3.0a11); S2 lowered; S3 done (ADR-0059, 0.4.0a10); S4 done (ADR-0060, 0.4.0a11); S5 started 2026-12-01
+status: accepted (plan agreed 2026-11-24; decisions 5, 15 and 17 revised 2026-11-25 by ADR-0050); S1 done (ADR-0049, 0.3.0a11); S2 lowered; S3 done (ADR-0059, 0.4.0a10); S4 done (ADR-0060, 0.4.0a11); S5 done (ADR-0061, 0.4.0a12); only S2 (lowered) remains
 ---
 
 # Displacement-based spectroscopy: Raman, IR eps(omega), linewidths, two-phonon DOS and ADPs
@@ -244,7 +244,7 @@ ADR-0017.
     | S2 | VASP finite differences (write / read back), BPM fit; check 5 when the user's VASP runs exist (does not block later stages) | 0.3.0a12 |
     | S3 | `dielectric.spectrum` (eps(omega), optics via the ported nozuchi optics) | 0.4.0a10 (done, ADR-0059) |
     | S4 | BTE linewidths for Raman and IR (`load_bte`) | 0.4.0a11 (done, ADR-0060) |
-    | S5 | two-phonon DOS and U_ij in `phonon` | 0.3.0a15 |
+    | S5 | two-phonon DOS and U_ij in `phonon` | 0.4.0a12 (done, ADR-0061) |
 
     The versions were planned one lower; 0.3.0a10 went to ADR-0047
     (classical force-field speed-ups), so every stage moved up by one.

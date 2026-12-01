@@ -1312,6 +1312,167 @@ class PhononCalculator:
         self._thermal_result = res
         return res
 
+    # ------------------------------------------------------------------ #
+    #  Two-phonon DOS and atomic displacement parameters (ADR-0061)       #
+    # ------------------------------------------------------------------ #
+
+    def _gamma_mesh(self, q_mesh) -> tuple:
+        """Gamma-centred q-mesh (q_frac = i / n, wrapped to [-1/2, 1/2)):
+        reduced and Cartesian points, and the mesh as a list."""
+        m = [int(x) for x in np.broadcast_to(q_mesh, 3)]
+        if min(m) < 1:
+            raise ValueError(f"q_mesh must be positive, got {m}")
+        grid = np.array([[i / m[0], j / m[1], k / m[2]] for i in range(m[0])
+                         for j in range(m[1]) for k in range(m[2])])
+        grid -= np.round(grid)
+        rec_lat = 2.0 * np.pi * np.linalg.inv(self.lattice_prim).T
+        return grid, grid @ rec_lat, m
+
+    def two_phonon_dos(self,
+                       q_mesh: Union[int, List[int]] = 20,
+                       temperature: float = 300.0,
+                       smearing: float = 5.0,
+                       freq_max: Optional[float] = None,
+                       n_points: int = 1000,
+                       difference: bool = False,
+                       cutoff_THz: float = 1e-3) -> dict:
+        """
+        Density of (q, -q) phonon pairs, the final states of second-order
+        Raman / IR (photon momentum ~ 0) (ADR-0046 decision 11, ADR-0061):
+
+            g2(w) = (1 / N_q) sum_q sum_{nu <= nu'} (n + 1)(n' + 1)
+                    delta(w - w_q,nu - w_q,nu')        [states / cm^-1 / cell]
+
+        with w_-q = w_q.  Overtones (nu = nu') and combinations (nu < nu')
+        are separate columns.  ``difference``: also sum_{nu < nu'}
+        n (n' + 1) delta(w - (w_nu' - w_nu)).  Gaussian of standard
+        deviation ``smearing`` (cm^-1, as compute_dos).  T = 0 gives unit
+        weights.  Modes at or below ``cutoff_THz`` (the acoustic modes at
+        Gamma, imaginary modes) are left out.  No intensities and no
+        selection rules.
+        """
+        if self.IFC is None:
+            raise RuntimeError("PhononCalculator: call compute_ifc() first.")
+        if smearing <= 0 or n_points < 2 or temperature < 0:
+            raise ValueError("two_phonon_dos: smearing > 0, n_points >= 2, "
+                             "temperature >= 0")
+        _, q_cart, m = self._gamma_mesh(q_mesh)
+        f = np.array([self._eig_to_freq(np.sort(np.linalg.eigvalsh(
+            self.build_dynamical_matrix(q)))) for q in q_cart])     # cm^-1
+        n_q, nb = f.shape
+        cut = cutoff_THz * _THZ_TO_CM
+        n_imag = int(np.sum(f < -cut))
+        ok = f > cut
+        x = f * (_THZ_TO_EV / _THZ_TO_CM) / (_KB_EV * temperature) if temperature > 0 \
+            else np.full_like(f, np.inf)
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            n = np.where(ok, 1.0 / np.expm1(x), 0.0)
+        n = np.where(np.isfinite(n), n, 0.0)
+        iu = np.triu_indices(nb)
+        pair_ok = ok[:, iu[0]] & ok[:, iu[1]]
+        w_sum = (f[:, iu[0]] + f[:, iu[1]])[pair_ok]
+        wt = ((n[:, iu[0]] + 1.0) * (n[:, iu[1]] + 1.0))[pair_ok]
+        over = (iu[0] == iu[1])[None, :].repeat(n_q, axis=0)[pair_ok]
+        top = 2.0 * float(f.max()) + 4.0 * smearing
+        fmax = float(freq_max) if freq_max is not None else top
+        axis = np.linspace(0.0, fmax, int(n_points))
+        norm = 1.0 / (smearing * np.sqrt(2.0 * np.pi) * n_q)
+
+        def _hist(centres, weights):
+            out = np.zeros_like(axis)
+            for c0 in range(0, len(centres), 4096):
+                c = centres[c0:c0 + 4096]
+                g = np.exp(-0.5 * ((axis[:, None] - c[None, :]) / smearing) ** 2)
+                out += g @ weights[c0:c0 + 4096]
+            return out * norm
+
+        res = {"frequencies_cm": axis,
+               "overtone": _hist(w_sum[over], wt[over]),
+               "combination": _hist(w_sum[~over], wt[~over])}
+        res["total"] = res["overtone"] + res["combination"]
+        if difference:
+            lo, hi = np.triu_indices(nb, k=1)
+            pok = ok[:, lo] & ok[:, hi]
+            d = np.abs(f[:, hi] - f[:, lo])[pok]
+            # absorb the lower mode, emit the higher: n_low (n_high + 1)
+            nl = np.where(f[:, lo] <= f[:, hi], n[:, lo], n[:, hi])
+            nh = np.where(f[:, lo] <= f[:, hi], n[:, hi], n[:, lo])
+            res["difference"] = _hist(d, (nl * (nh + 1.0))[pok])
+        res.update(q_mesh=m, n_q=n_q, temperature_K=float(temperature),
+                   smearing_cm=float(smearing), n_imaginary=n_imag,
+                   n_pairs_per_q=int(nb * (nb + 1) // 2),
+                   note="(q, -q) pair density only: no intensities, no selection rules")
+        return res
+
+    def thermal_displacements(self,
+                              temperatures,
+                              q_mesh: Union[int, List[int]] = 20,
+                              cutoff_THz: float = 1e-3,
+                              check_mesh: bool = True) -> dict:
+        """
+        Atomic displacement parameters U_k = <u_k u_k^T> [A^2] in the
+        harmonic approximation (ADR-0046 decision 11, ADR-0061):
+
+            U_k = hbar / (2 N_q M_k) sum_q,nu (2 n + 1) / w Re[e_k e_k^+]
+
+        on a Gamma-centred mesh, modes at or below ``cutoff_THz`` (the
+        Gamma acoustic modes, imaginary modes) left out -- phonopy's
+        thermal displacement matrices.  U_iso = tr U / 3, B = 8 pi^2 U_iso.
+        ``check_mesh``: U is also computed on the half mesh (max(1, n // 2)
+        per axis, 1/8 of the points); U converges about as 1 / n, so the
+        largest relative change of U_iso estimates the mesh error.
+        """
+        from ..constants import EV_ANG_TO_AMU_ANG_FS2
+        if self.IFC is None:
+            raise RuntimeError("PhononCalculator: call compute_ifc() first.")
+        T = np.atleast_1d(np.asarray(temperatures, dtype=float))
+        if np.any(T < 0):
+            raise ValueError("thermal_displacements: temperatures must be >= 0")
+        hbar_ev_fs = 0.6582119569                       # eV fs (CODATA 2018)
+        cut = cutoff_THz * _THZ_TO_CM
+
+        def _u(mesh):
+            _, q_cart, m = self._gamma_mesh(mesh)
+            nb = 3 * self.N_basis
+            acc = np.zeros((len(T), self.N_basis, 3, 3))
+            n_imag = 0
+            for q in q_cart:
+                w2, e = np.linalg.eigh(self.build_dynamical_matrix(q))
+                fcm = self._eig_to_freq(w2)
+                n_imag += int(np.sum(fcm < -cut))
+                keep = fcm > cut
+                if not np.any(keep):
+                    continue
+                w = np.sqrt(w2[keep] * EV_ANG_TO_AMU_ANG_FS2)   # rad / fs
+                ek = e[:, keep].reshape(self.N_basis, 3, -1)
+                ee = np.einsum("kam,kbm->mkab", ek, ek.conj()).real
+                for it, t in enumerate(T):
+                    if t > 0:
+                        x = hbar_ev_fs * w / (_KB_EV * t)
+                        with np.errstate(over="ignore"):
+                            coth = 1.0 + 2.0 / np.expm1(x)
+                    else:
+                        coth = np.ones_like(w)
+                    acc[it] += np.einsum("m,mkab->kab", coth / w, ee)
+            # hbar / (2 M w) in eV fs^2 / amu -> A^2 with 1 eV = C amu A^2 / fs^2
+            pref = hbar_ev_fs * EV_ANG_TO_AMU_ANG_FS2 / (2.0 * len(q_cart))
+            U = pref * acc / self.masses[None, :, None, None]
+            return U, m, n_imag, len(q_cart), nb
+
+        U, m, n_imag, n_q, _ = _u(q_mesh)
+        uiso = np.trace(U, axis1=2, axis2=3) / 3.0
+        res = {"temperatures_K": T, "U_A2": U, "U_iso_A2": uiso,
+               "B_A2": 8.0 * np.pi**2 * uiso, "q_mesh": m, "n_q": n_q,
+               "n_imaginary": n_imag, "cutoff_THz": float(cutoff_THz)}
+        if check_mesh:
+            half = [max(1, k // 2) for k in m]
+            Uh = _u(half)[0]
+            uh = np.trace(Uh, axis1=2, axis2=3) / 3.0
+            with np.errstate(divide="ignore", invalid="ignore"):
+                rel = np.where(uiso > 0, np.abs(uiso - uh) / uiso, 0.0)
+            res.update(half_mesh=half, half_mesh_rel_change=float(rel.max()))
+        return res
+
     def phonon_free_energy(self,
                             T       : float,
                             n_q     : int   = 20,
