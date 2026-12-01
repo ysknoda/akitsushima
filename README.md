@@ -231,6 +231,13 @@
 > gamma_isotope) of each Gamma mode, interpolated in temperature.
 > `bte_results.json` now records the input hash.
 >
+> 0.4.0a12 (ADR-0061): `phonon` gives the two-phonon DOS of (q, -q)
+> pairs (overtone, combination and optional difference columns, with
+> thermal weights) and the atomic displacement parameters U_ij, U_iso and
+> B(T), checked against phonopy and against the half mesh.  This
+> completes the spectroscopy plan (ADR-0046) except S2 (VASP
+> polarisability), which waits.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -401,7 +408,7 @@ O(dz^2 q^2): ~20 meV per +-1 ion at dz = 0.125 A, 1.3 at dz = 0.031 A.
 
 - **CI-NEB** — Climbing-image nudged elastic band
 - **`TransitionStateAnalyser`** — Hessian, IRC, saddle-point verification, TST reaction rate
-- **`PhononCalculator`** — Finite-displacement force constants, band structure, DOS, Debye temperature, `thermal_properties` (F, U, S, C_v, Theta_D(T); ADR-0018)
+- **`PhononCalculator`** — Finite-displacement force constants, band structure, DOS, Debye temperature, `thermal_properties` (F, U, S, C_v, Theta_D(T); ADR-0018), `two_phonon_dos` and `thermal_displacements` (U_ij; ADR-0061)
 - **`ThermalConductivityCalculator`** — Green-Kubo MD + Slack-Debye estimate
 - **`ElasticConstantsCalculator`, `elastic_moduli`** — elastic tensor and polycrystalline moduli (ADR-0017)
 
@@ -708,6 +715,29 @@ is reported (warned above 0.05 THz, e.g. after a pre-relaxation that bte
 did not do: use `pre_relax: false` on a relaxed POSCAR).  Modes without
 a bte width keep `fwhm_cm`.  One structure only (an alloy's widths come
 from `mdspec`).
+
+### Two-phonon DOS and atomic displacement parameters (ADR-0061)
+
+```yaml
+phonon:
+  two_phonon_dos: {q_mesh: 20, temperature: 300.0, smearing: 5.0, difference: false}
+  adp: {q_mesh: 20, temperatures: [0, 100, 300]}
+```
+
+`two_phonon_dos` is the density of (q, -q) phonon pairs, which second-order
+Raman and IR reach (the photon momentum is about zero): (1 / N_q) sum_q
+sum_{nu <= nu'} (n + 1)(n' + 1) delta(w - w_q,nu - w_q,nu') on a
+Gamma-centred mesh, in states / cm^-1 / cell, split into overtones and
+combinations (`difference: true` adds w' - w with n (n' + 1)).  It has
+no intensities and no selection rules.  Output `two_phonon_dos.dat` and
+`.png`.
+
+`adp` gives U_k = hbar / (2 N_q M_k) sum (2 n + 1) / w Re[e e^+] in A^2 per
+atom, with U_iso and B = 8 pi^2 U_iso (`adp.dat`, phonon_results.json);
+the Gamma acoustic modes are left out, as in phonopy, which it matches
+to 4e-5.  U converges only as 1/n with the mesh: the half mesh is also
+computed and a change of U_iso above 2 % is warned about (Si Tersoff at
+300 K: 4 % at 20^3).
 
 ### MD spectra: permittivity from M(t) (ADR-0050, ADR-0051)
 

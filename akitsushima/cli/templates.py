@@ -608,6 +608,16 @@ phonon:
     q_mesh:     20               # Gamma-centred; low-T Cv and Theta_D(T)
                                  # need finer meshes (acoustic modes)
     cutoff_THz: 1.0e-3           # modes at or below are left out
+  # two_phonon_dos:              # ADR-0061: (q, -q) pairs of second-order
+  #   q_mesh:      20            #   Raman / IR; no intensities
+  #   temperature: 300.0         # weights (n + 1)(n' + 1); 0 K = unit weights
+  #   smearing:    5.0           # Gaussian sigma, cm^-1 (as dos)
+  #   n_points:    1000
+  #   difference:  false         # also w' - w with n (n' + 1)
+  # adp:                         # ADR-0061: U_ij, U_iso, B = 8 pi^2 U_iso (A^2)
+  #   q_mesh:       20           # U converges as 1/n: the half mesh is
+  #   temperatures: [0, 100, 200, 300, 400, 500]   # also run and > 2 %
+  #   check_mesh:   true         # change of U_iso is warned about
   verbose: true
 """
 
