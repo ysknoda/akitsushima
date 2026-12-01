@@ -218,6 +218,14 @@
 > Peaks come with frequency, width, intensity and depolarisation ratio.
 > This completes the nozuchi port (ADR-0050).
 >
+> 0.4.0a10 (ADR-0059): `dielectric` gives the harmonic infrared
+> permittivity eps(omega).  A `spectrum:` block sums one Lorentz
+> oscillator per analytic Gamma mode (constant FWHM, 3 cm^-1 by default,
+> or one per mode), so eps(0) is eps_0 exactly, and writes eps, the
+> optical quantities (n, kappa, R, absorption, loss function) and a
+> figure in the file format of `mdspec`, so harmonic and MD spectra
+> overlay directly.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -543,7 +551,7 @@ print(result["energy"] / 64, "eV/atom after relaxation")
 | `elastic` | Elastic tensor, B / G / E / ν (Voigt / Reuss / Hill), Born stability, Debye temperature |
 | `gruneisen` | Mode Grüneisen parameters (q-path, mesh, C_v-weighted mean γ(T)) |
 | `qha`    | Quasi-harmonic thermal expansion, B(T), C_p, thermodynamic γ(T) |
-| `dielectric` | Static dielectric tensor, LO-TO splitting, IR modes (Born charges) |
+| `dielectric` | Static dielectric tensor, LO-TO splitting, IR modes, IR eps(omega) and optics (Born charges) |
 | `raman`  | Raman spectra: activity from characters, polarisation geometries, powder average (ADR-0049) |
 | `mdspec` | MD spectra: permittivity eps(omega) from M(t) by FDT, optics, fits, run diagnostics (ADR-0051) |
 | `piezo`  | Relaxed-ion piezoelectric e, d and coupling k (rigid ion) |
@@ -628,6 +636,28 @@ gives e (C/m^2), d (pC/N) and k.  The model is rigid ion: with point
 charges only, eps_inf = 1 and the electronic (clamped-ion) piezoelectric
 term is zero unless given.  Without charges or a `born:` block (MLIP,
 EAM, Tersoff, SW) both commands refuse.
+
+**Infrared spectrum (ADR-0059).**  With
+
+```yaml
+dielectric:
+  spectrum:
+    freq_unit: THz            # THz | cm-1 | meV (files and grid)
+    fwhm_cm: 3.0              # one FWHM, or a list: one per optical mode
+    # grid: {max: 40.0, step: 0.01}   # default: 1.5 x the highest LO / TO,
+    #                                 # step FWHM / 6
+```
+
+`dielectric` also gives eps_ab(omega) = eps_inf + sum_m Delta eps_m f_m^2 /
+(f_m^2 - f^2 + i G_m f), one Lorentz oscillator per analytic (TO) Gamma
+mode with the FWHM G_m, so eps(0) = eps_0 to round-off.  The sign is
+nozuchi's (eps = eps' - i eps'', eps'' > 0 absorbs).  Files:
+`dielectric_eps.dat` and `dielectric_eps_tensor.dat` (the columns of
+`mdspec`; the error columns are zero), `dielectric_optics.dat` (n,
+kappa, R, absorption, loss per xx, yy, zz, iso) and
+`dielectric_spectrum.png`.  `dielectric_results.json` gains a `spectrum`
+entry: the TO / LO peaks, the LO frequencies of the NAC per direction,
+R_max and the Lyddane-Sachs-Teller check per component.
 
 ### Raman spectra (ADR-0049)
 

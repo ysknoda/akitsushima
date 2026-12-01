@@ -1219,6 +1219,11 @@ dielectric:
   #                             # potential (checked by input hash)
   n_jobs:     1
   masses:     {}
+  # spectrum:                   # harmonic IR eps(omega) + optics (ADR-0059)
+  #   freq_unit: THz            # THz | cm-1 | meV
+  #   fwhm_cm: 3.0              # Lorentzian FWHM; or a list, one per
+  #                             # optical mode in ascending frequency
+  #   grid: {max: 35.0, step: 0.015}   # default 1.5 x highest LO, FWHM / 6
 """
 
 _YAML_RAMAN_DEFAULT = """\

@@ -1,5 +1,7 @@
 """``akitsushima dielectric`` -- static dielectric tensor, LO-TO splitting
-and infrared mode analysis from Born charges (ADR-0019).
+and infrared mode analysis from Born charges (ADR-0019); with a
+``spectrum:`` block also the harmonic infrared permittivity eps(omega) and
+the optical quantities derived from it (ADR-0046 decision 10, ADR-0059).
 """
 import json
 import os
@@ -8,13 +10,17 @@ import time as _time
 import numpy as np
 
 from ..solvers import PhononCalculator
-from ..solvers.dielectric import dielectric_response
+from ..solvers.dielectric import dielectric_response, ir_permittivity
 from ..solvers.phonon import _THZ_TO_CM
 from ..solvers.qha import phonons_at
 from .cmd_qha import _volume_setup
 from .common import _print_output_files, _print_results_header, _print_timing_summary
 
 __all__ = ["cmd_dielectric"]
+
+_SPECTRUM_KEYS = {"freq_unit", "fwhm_cm", "grid"}
+_CM_PER_THZ = 33.35640951981521
+_MAX_POINTS = 200000
 
 
 def _freqs(pc, q, qd=None):
@@ -58,6 +64,7 @@ def cmd_dielectric(args) -> int:
     lo = {k: _freqs(pc, np.zeros(3), np.array(v, float)).tolist()
           for k, v in dirs.items()}
     to = _freqs(pc, np.zeros(3)).tolist()
+    spec = _spectrum_config(sec.get("spectrum"))
     if not is_root:
         return 0
     out = {"command": "dielectric", "input_hash": st["input_hash"],
@@ -71,6 +78,8 @@ def cmd_dielectric(args) -> int:
            "gamma_TO_THz": to, "gamma_LO_THz": lo,
            "modes": [{k: (v.tolist() if isinstance(v, np.ndarray) else v)
                       for k, v in m.items()} for m in res["modes"]]}
+    if spec is not None:
+        out["spectrum"] = _spectrum(spec, res, lo, out_dir)
     with open(os.path.join(out_dir, "dielectric_results.json"), "w") as fh:
         json.dump(out, fh, indent=1, default=float)
     with open(os.path.join(out_dir, "ir_modes.dat"), "w") as fh:
@@ -94,6 +103,159 @@ def cmd_dielectric(args) -> int:
     print("\n[LO frequencies at Gamma by direction of approach (THz)]")
     for k, f in lo.items():
         print(f"  q || {k} : " + " ".join(f"{v:.3f}" for v in f[3:]))
+    if spec is not None:
+        _print_spectrum(out["spectrum"])
     _print_output_files(out_dir)
     _print_timing_summary(st["t_sections"], sum(t for _, t in st["t_sections"]))
     return 0
+
+
+# ---------------------------------------------------------------------------
+#  harmonic IR spectrum (ADR-0059)
+# ---------------------------------------------------------------------------
+
+
+def _spectrum_config(spec):
+    """Validated ``dielectric.spectrum`` (None when absent or false)."""
+    if spec is None or spec is False:
+        return None
+    if spec is True:
+        spec = {}
+    if not isinstance(spec, dict):
+        raise ValueError("dielectric.spectrum: give true or a mapping")
+    unknown = set(spec) - _SPECTRUM_KEYS
+    if unknown:
+        raise ValueError(f"dielectric.spectrum: unknown keys {sorted(unknown)}")
+    from ..mdspec.spectrum import UNIT_SCALE
+    unit = spec.get("freq_unit", "THz")
+    if unit not in UNIT_SCALE:
+        raise ValueError(f"dielectric.spectrum.freq_unit must be one of "
+                         f"{sorted(UNIT_SCALE)}, got {unit!r}")
+    fwhm = np.asarray(spec.get("fwhm_cm", 3.0), dtype=float)
+    if fwhm.ndim > 1 or np.any(fwhm <= 0):
+        raise ValueError("dielectric.spectrum.fwhm_cm: a positive number or a "
+                         "list of positive numbers (one per optical mode)")
+    grid = spec.get("grid") or {}
+    if set(grid) - {"max", "step"}:
+        raise ValueError("dielectric.spectrum.grid takes max and step only")
+    return {"unit": unit, "fwhm_cm": fwhm, "grid": grid}
+
+
+def _spectrum(spec, res, lo, out_dir) -> dict:
+    """eps(omega), optics, files; returns the JSON summary."""
+    from ..mdspec import optics, output
+    from ..mdspec.spectrum import UNIT_SCALE
+
+    unit = spec["unit"]
+    per_thz = UNIT_SCALE["THz"] / UNIT_SCALE[unit]          # unit per THz
+    opt = [m for m in res["modes"] if not m["acoustic"]]
+    fw = spec["fwhm_cm"]
+    if fw.ndim == 1 and len(fw) != len(opt):
+        raise ValueError(f"dielectric.spectrum.fwhm_cm: {len(fw)} values for "
+                         f"{len(opt)} optical modes (give one per optical mode, "
+                         "in ascending frequency, or a single number)")
+    fwhm_thz = fw / _CM_PER_THZ
+    f_top = max([m["frequency_THz"] for m in opt]
+                + [x for v in lo.values() for x in v] + [1e-3])
+    hi = float(spec["grid"].get("max", 1.5 * f_top * per_thz))
+    step = float(spec["grid"].get("step", float(np.min(fwhm_thz)) / 6.0 * per_thz))
+    if hi <= 0 or step <= 0:
+        raise ValueError("dielectric.spectrum.grid: max and step must be positive")
+    n = int(np.floor(hi / step + 1e-9)) + 1
+    if n > _MAX_POINTS:
+        raise ValueError(f"dielectric.spectrum.grid: {n} points (> {_MAX_POINTS}); "
+                         "raise grid.step or lower grid.max")
+    freq = np.arange(n) * step                              # in unit, from 0
+    eps = ir_permittivity(res["modes"], res["epsilon_inf"], freq / per_thz,
+                          fwhm_thz)
+    r = {"eps_re": eps.real, "eps_im": -eps.imag,           # eps = eps' - i eps''
+         "eps_re_err": np.zeros_like(eps.real),
+         "eps_im_err": np.zeros_like(eps.real)}
+    q, summary = optics.analyse(freq, freq * UNIT_SCALE[unit], r["eps_re"],
+                                r["eps_im"], res["epsilon_0"], res["epsilon_inf"])
+    output.write_eps(os.path.join(out_dir, "dielectric_eps.dat"), freq, unit, r)
+    output.write_eps_tensor(os.path.join(out_dir, "dielectric_eps_tensor.dat"),
+                            freq, unit, r)
+    optics.write(os.path.join(out_dir, "dielectric_optics.dat"), freq, unit, q)
+    _plot_spectrum(os.path.join(out_dir, "dielectric_spectrum.png"), freq, unit,
+                   r, q, _lo_only(lo, opt), per_thz)
+    fw_modes = np.broadcast_to(fw, (len(opt),))
+    return {
+        "freq_unit": unit, "grid_max": hi, "grid_step": step, "n_points": n,
+        "fwhm_cm": [float(x) for x in fw_modes],
+        "mode_frequencies_THz": [m["frequency_THz"] for m in opt],
+        "eps_at_zero_minus_eps_0": float(np.max(np.abs(eps[0] - res["epsilon_0"]))),
+        "optics": summary,
+        "lo_nac": {k: [x * per_thz for x in v] for k, v in _lo_only(lo, opt).items()},
+        "note": "harmonic Lorentz oscillators of the analytic (TO) Gamma modes; "
+                "error columns of the .dat files are zero (no statistical error)",
+    }
+
+
+def _lo_only(lo, opt, tol=1e-3) -> dict:
+    """Per direction, the NAC frequencies (THz) that no analytic mode has:
+    the LO modes (multiset difference, tolerance ``tol`` THz)."""
+    out = {}
+    for k, v in lo.items():
+        free = sorted(m["frequency_THz"] for m in opt)
+        new = []
+        for x in v[3:]:
+            j = int(np.argmin(np.abs(np.asarray(free) - x))) if free else -1
+            if j >= 0 and abs(free[j] - x) <= tol:
+                free.pop(j)
+            else:
+                new.append(float(x))
+        out[k] = new
+    return out
+
+
+def _plot_spectrum(path, freq, unit, r, q, lo, per_thz) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(2, 2, figsize=(11, 8), constrained_layout=True)
+    colors = {"xx": "C0", "yy": "C1", "zz": "C2", "iso": "k"}
+    for k, lab in enumerate(("xx", "yy", "zz", "iso")):
+        kw = {"lw": 1.4 if lab == "iso" else 0.8, "color": colors[lab], "label": lab}
+        if lab == "iso":
+            im = np.trace(r["eps_im"], axis1=1, axis2=2) / 3
+            re = np.trace(r["eps_re"], axis1=1, axis2=2) / 3
+        else:
+            im, re = r["eps_im"][:, k, k], r["eps_re"][:, k, k]
+        ax[0, 0].plot(freq, im, **kw)
+        ax[0, 1].plot(freq, re, **kw)
+        ax[1, 0].plot(freq, q["R"][:, k], **kw)
+        ax[1, 1].plot(freq, q["loss"][:, k], **kw)
+    for lab, v in lo.items():
+        for x in v:
+            ax[1, 1].axvline(x * per_thz, color=colors[lab + lab], ls=":", lw=0.6)
+    ax[0, 0].set(xlabel=f"frequency ({unit})", ylabel="eps''", title="(a) imaginary part",
+                 yscale="log", ylim=(max(1e-4, 1e-6 * np.nanmax(r["eps_im"])), None))
+    ax[0, 1].set(xlabel=f"frequency ({unit})", ylabel="eps'", title="(b) real part")
+    ax[1, 0].set(xlabel=f"frequency ({unit})", ylabel="R", title="(c) reflectivity",
+                 ylim=(0, 1))
+    ax[1, 1].set(xlabel=f"frequency ({unit})", ylabel="-Im(1/eps)",
+                 title="(d) loss function (dotted: NAC LO along x, y, z)")
+    for a in ax.ravel():
+        a.legend(fontsize=8)
+        a.grid(ls=":", lw=0.5)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def _print_spectrum(s) -> None:
+    u = s["freq_unit"]
+    print(f"\n[IR spectrum]  {s['n_points']} points to {s['grid_max']:.4g} {u}, "
+          f"FWHM {min(s['fwhm_cm']):g}-{max(s['fwhm_cm']):g} cm^-1")
+    print(f"  |eps(0) - eps_0| = {s['eps_at_zero_minus_eps_0']:.2e}")
+    for k, v in s["lo_nac"].items():
+        print(f"  LO (NAC, q || {k}) : " + " ".join(f"{x:.3f}" for x in v) + f" {u}")
+    for lab in ("xx", "yy", "zz"):
+        o = s["optics"][lab]
+        lst = o["lst"]
+        print(f"  {lab}: TO " + " ".join(f"{x:.3f}" for x in o["to_peaks"])
+              + "   LO (loss) " + " ".join(f"{x:.3f}" for x in o["lo_peaks"])
+              + f"   R_max {o['R_max']:.3f}"
+              + (f"   LST ratio {lst['ratio']:.4f}" if lst else ""))

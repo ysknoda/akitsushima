@@ -14,7 +14,7 @@ import numpy as np
 from ..constants import K_E
 
 __all__ = ["born_from_config", "dipole_dipole", "dielectric_response",
-           "piezoelectric_tensor"]
+           "ir_permittivity", "piezoelectric_tensor"]
 
 _E_C   = 1.602176634e-19        # C
 _EPS0  = 8.8541878128e-12       # F/m (CODATA 2018)
@@ -258,6 +258,36 @@ def dielectric_response(D_gamma: np.ndarray, masses, Z, eps_inf, volume,
                       "ir_intensity_e2_amu": inten})
     return {"epsilon_0": eps0, "epsilon_inf": np.array(eps_inf, float),
             "modes": modes}
+
+
+def ir_permittivity(modes, eps_inf, freq_thz, fwhm_thz) -> np.ndarray:
+    """
+    Harmonic infrared permittivity eps(f) (ADR-0046 decision 10, ADR-0059)
+    from the Gamma modes of :func:`dielectric_response`:
+
+        eps(f) = eps_inf + sum_m Delta eps_m f_m^2 / (f_m^2 - f^2 + i G_m f)
+
+    i.e. the Lorentz oscillators (4 pi K_E / V) S_m / (w_m^2 - w^2 + i g_m w)
+    written with Delta eps_m = (4 pi K_E / V) S_m / w_m^2, so eps(0) is the
+    static eps_0 exactly.  G_m is the full width at half maximum of the
+    eps'' peak of mode m (THz).  nozuchi's convention eps = eps' - i eps''
+    (eps'' > 0 absorbs) gives the + i in the denominator.
+
+    ``fwhm_thz``: one value, or one per optical mode in the order of
+    ``modes`` (acoustic modes skipped).  Returns complex (n_f, 3, 3).
+    """
+    f = np.asarray(freq_thz, dtype=float)
+    opt = [m for m in modes if not m["acoustic"]]
+    g = np.broadcast_to(np.asarray(fwhm_thz, dtype=float), (len(opt),))
+    if np.any(g < 0):
+        raise ValueError("ir_permittivity: negative width")
+    eps = np.broadcast_to(np.asarray(eps_inf, dtype=float).astype(complex),
+                          (len(f), 3, 3)).copy()
+    for m, gm in zip(opt, g):
+        f0 = m["frequency_THz"]
+        lor = f0 * f0 / (f0 * f0 - f * f + 1j * gm * f)
+        eps += lor[:, None, None] * np.asarray(m["delta_epsilon"], float)[None]
+    return eps
 
 
 def piezoelectric_tensor(Z, internal_strain, volume, compliance_per_GPa,

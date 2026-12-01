@@ -249,6 +249,13 @@ alpha as a sum over bonds of a uniaxial tensor whose parallel and
 perpendicular parts depend linearly on the bond length: three parameters
 per species pair enter the derivative.
 
+**Harmonic IR permittivity**:
+eps(omega) of `dielectric.spectrum`: eps_inf plus one Lorentz oscillator
+per analytic (TO) Gamma mode, each carrying its static contribution
+Delta eps_m, so eps(0) = eps_0. Same sign (eps = eps' - i eps'') and
+files as the MD permittivity of `mdspec` (ADR-0059).
+_Avoid_: dielectric function (ambiguous with eps_0)
+
 **Two-phonon DOS**:
 The density of (q, -q) phonon pairs that second-order Raman / IR can
 reach, the photon momentum being about zero. Not the general three-phonon
