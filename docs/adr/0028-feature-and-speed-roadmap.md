@@ -253,7 +253,7 @@ small cells (marked slow).
 at 392b2aa, while other jobs held about seven of the ten cores (load
 average 14).  It is **provisional**: the baseline on an idle machine,
 with 1 and 4 threads, is still to be measured and will be appended with
-an empty tag.
+an empty tag (done 2026-12-02 on 0.4.0a12, Addendum 10).
 
 | Case | N | build [s] | call with list [s] | call without list [s] |
 |---|---|---|---|---|
@@ -817,3 +817,75 @@ finite differences) is lowered.  The port of nozuchi comes first: ADR-0050
 - P1 is an equivalence port, checked against nozuchi 0.2.0a2 on Tier 2a
   and 3a.
 - The ML charge model moves to tier C, next to the ML polarisability.
+
+## Addendum 10: idle baseline (tier A step 1 completed, 2026-12-02, 0.4.0a12)
+
+The idle baseline of decision step 1 had not been measured.  It is now
+in `benchmarks/baseline.jsonl` with an empty tag: 0.4.0a12 at 99f488f,
+`bench_force.py --profile --mlip-model
+example/GeSn/runs/mlip/ac_elm_iso_r2/mlip_output/atomic_elm_model.npz
+--mlip-species Ge Sn`, with `--threads 1` and then `--threads 4`.
+
+**Idle, as measured.**  A waiting script asked for a 1-min load average
+below 1.0 three minutes in a row and gave up after 12 h (2026-12-01 17:03
+to 2026-12-02 05:04): the lowest value was 1.06 and the median 2.38.  On
+this machine (macOS, 10 cores) the load average stays at 1.5-2.5 with
+only the desktop applications running, so 1.0 is not a usable test.
+The runs were made when no other compute job was running (no process
+above 50 % of one core); the load average was 1.73 (1 thread) and 2.04
+(4 threads), and is stored with every line.  The code is today's, not
+0.2.0a16: the 0.2.0a16 lines stay as the loaded reference of the
+speed-ups that followed.
+
+| Case | N | build, 1 thr [s] | call, 1 thr [s] | call, 4 thr [s] | 1 -> 4 | 0.2.0a16 loaded [s] | ADR-0047 loaded, 1 thr [s] |
+|---|---|---|---|---|---|---|---|
+| SW Si | 512 | 0.001233 | 0.001011 | 0.001297 | 0.78 | 0.003286 | 0.001138 |
+| SW Si | 4096 | 0.01138 | 0.007482 | 0.006062 | 1.23 | 0.02784 | 0.008583 |
+| Tersoff Si | 512 | 0.0008074 | 0.0009437 | 0.0009828 | 0.96 | 0.001752 | 0.001132 |
+| Tersoff Si | 4096 | 0.006906 | 0.006963 | 0.004824 | 1.44 | 0.0147 | 0.007851 |
+| Zhou EAM Ni | 500 | 0.00453 | 0.004488 | 0.002743 | 1.64 | 0.04257 | 0.00594 |
+| Zhou EAM Ni | 4000 | 0.05229 | 0.03749 | 0.02494 | 1.50 | 0.3251 | 0.04333 |
+| SW GeSn (Tomita) | 512 | 0.001748 | 0.003508 | 0.002283 | 1.54 | - | 0.004076 |
+| SW GeSn (Tomita) | 4096 | 0.01548 | 0.02984 | 0.01643 | 1.82 | - | 0.035 |
+| Tersoff XY | 512 | 0.000732 | 0.001102 | 0.0008808 | 1.25 | - | 0.001262 |
+| Tersoff XY | 4096 | 0.007042 | 0.007979 | 0.004329 | 1.84 | - | 0.009054 |
+| Zhou EAM CuNi | 500 | 0.004252 | 0.004702 | 0.003188 | 1.47 | - | 0.005438 |
+| Zhou EAM CuNi | 4000 | 0.0527 | 0.03998 | 0.02512 | 1.59 | - | 0.04384 |
+| Buckingham + PPPM MgO | 512 | 0.005103 | 0.01305 | 0.01454 | 0.90 | 0.08666 | 0.01601 |
+| Buckingham + PPPM MgO | 4096 | 0.05922 | 0.1112 | 0.1148 | 0.97 | 0.6844 | 0.1297 |
+| Buckingham + Ewald MgO | 512 | 0.005333 | 0.499 | 0.4794 | 1.04 | 0.7241 | - |
+| Buckingham + ESM bc1 MgO slab | 288 | 0.001367 | 0.2277 | 0.2013 | 1.13 | - | - |
+| Buckingham + ESM bc2 MgO slab | 288 | 0.001385 | 0.2952 | 0.2045 | 1.44 | - | - |
+| Buckingham + ESM bc3 MgO slab | 288 | 0.001378 | 0.2443 | 0.1959 | 1.25 | - | - |
+| ACSF(27) + ELM(400) Si | 512 | - | 0.01318 | 0.00628 | 2.10 | 0.1414 | - |
+| ACSF(27) + ELM(400) Si | 4096 | - | 0.1216 | 0.0585 | 2.08 | 1.032 | - |
+| `ac_elm_iso_r2` | 512 | - | 0.01908 | 0.01177 | 1.62 | 0.1352 | - |
+| `ac_elm_iso_r2` | 4096 | - | 0.181 | 0.08676 | 2.09 | 1.229 | - |
+
+Build and call times are the best of three calls.  "call" is the call
+with a neighbour list where the case has one (`call_nl_s`), otherwise
+the call without (`call_s`, the atom-centred models).
+
+**Repeatability.**  The same two runs repeated at once (not stored)
+differ from the stored ones by -5.5 % to +7.6 % with one thread (median
++0.6 %) and by -20 % to +27 % with four (median +0.2 %); the large
+four-thread differences are calls of about 1 ms (SW Si 512, the
+512-atom MLIP).
+
+**Findings.**
+1. **Load inflated the earlier one-thread numbers by about 16 %.**  The
+   ADR-0047 lines (5413643, the final ADR-0047 code with the version
+   still 0.3.0a9; load average about 4; `akitsushima/engine` unchanged
+   since) are 1.10-1.32 times the idle ones (median 1.16, 14 cases).
+   Speed-ups measured as before/after pairs under the same load (ADR-0043,
+   ADR-0047) are not affected.
+2. **Four threads give at most 2.1 times.**  The atom-centred models
+   gain 2.1 at 4096 atoms; SW, Tersoff and EAM 1.2-1.8 at 4000-4096
+   atoms; at about 500 atoms SW and Tersoff do not gain (0.8-1.0).  The
+   neighbour-list build is not threaded (the same time at 1 and 4
+   threads).
+3. **The long-range terms do not use the threads.**  PPPM (0.90-0.97),
+   Ewald (1.04) and ESM (1.1-1.4) stay at their one-thread time: their
+   reciprocal-space parts are NumPy (FFTs and dense sums), outside numba.
+   At 4096 atoms PPPM takes 0.11 s, 15 times the SW call.  Recorded
+   only; no change is planned here.
