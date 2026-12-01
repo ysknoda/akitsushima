@@ -49,7 +49,8 @@ SW have no dielectric response.  No LO-TO splitting anywhere.
    eps_0 = eps_inf + (4 pi K_E / V) sum_m p_m p_m^T / w_m^2,
    p_m = sum_k Z_k e_m(k) / sqrt(M_k); per mode the oscillator strength,
    the eps_0 contribution, the mode effective charge and the IR intensity
-   |p_m|^2; LO frequencies along x, y, z.  eps(omega) is deferred.
+   |p_m|^2; LO frequencies along x, y, z.  eps(omega) is deferred
+   (added by ADR-0059, `dielectric.spectrum`, 0.4.0a10).
 6. **`piezo` (Q15, Q29, Q30).**  e = e0 + (e/V) sum_k Z_k du_k/deta from
    the internal strain of `elastic` (run, or reused through `load_elastic`
    when the input hash -- POSCAR and potential -- matches); d = e S
