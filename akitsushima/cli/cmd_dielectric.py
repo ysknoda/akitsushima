@@ -18,7 +18,7 @@ from .common import _print_output_files, _print_results_header, _print_timing_su
 
 __all__ = ["cmd_dielectric"]
 
-_SPECTRUM_KEYS = {"freq_unit", "fwhm_cm", "grid"}
+_SPECTRUM_KEYS = {"freq_unit", "fwhm_cm", "grid", "load_bte", "temperature"}
 _CM_PER_THZ = 33.35640951981521
 _MAX_POINTS = 200000
 
@@ -65,6 +65,8 @@ def cmd_dielectric(args) -> int:
           for k, v in dirs.items()}
     to = _freqs(pc, np.zeros(3)).tolist()
     spec = _spectrum_config(sec.get("spectrum"))
+    if spec is not None and spec["load_bte"]:
+        spec["bte"] = _bte_widths(spec, res, st["input_hash"])
     if not is_root:
         return 0
     out = {"command": "dielectric", "input_hash": st["input_hash"],
@@ -138,7 +140,15 @@ def _spectrum_config(spec):
     grid = spec.get("grid") or {}
     if set(grid) - {"max", "step"}:
         raise ValueError("dielectric.spectrum.grid takes max and step only")
-    return {"unit": unit, "fwhm_cm": fwhm, "grid": grid}
+    if spec.get("load_bte") and fwhm.ndim:
+        raise ValueError("dielectric.spectrum: with load_bte, fwhm_cm is one "
+                         "number (the width of modes without a bte width)")
+    if "temperature" in spec and not spec.get("load_bte"):
+        raise ValueError("dielectric.spectrum.temperature is the temperature "
+                         "of the load_bte linewidths; give load_bte too")
+    return {"unit": unit, "fwhm_cm": fwhm, "grid": grid,
+            "load_bte": spec.get("load_bte"),
+            "temperature": float(spec.get("temperature", 300.0))}
 
 
 def _spectrum(spec, res, lo, out_dir) -> dict:
@@ -154,6 +164,8 @@ def _spectrum(spec, res, lo, out_dir) -> dict:
         raise ValueError(f"dielectric.spectrum.fwhm_cm: {len(fw)} values for "
                          f"{len(opt)} optical modes (give one per optical mode, "
                          "in ascending frequency, or a single number)")
+    if spec.get("bte"):
+        fw = spec["bte"]["fwhm_cm"]
     fwhm_thz = fw / _CM_PER_THZ
     f_top = max([m["frequency_THz"] for m in opt]
                 + [x for v in lo.values() for x in v] + [1e-3])
@@ -187,9 +199,26 @@ def _spectrum(spec, res, lo, out_dir) -> dict:
         "eps_at_zero_minus_eps_0": float(np.max(np.abs(eps[0] - res["epsilon_0"]))),
         "optics": summary,
         "lo_nac": {k: [x * per_thz for x in v] for k, v in _lo_only(lo, opt).items()},
+        "linewidth": ({k: v for k, v in spec["bte"].items() if k != "fwhm_cm"}
+                      if spec.get("bte") else {"source": "constant"}),
         "note": "harmonic Lorentz oscillators of the analytic (TO) Gamma modes; "
                 "error columns of the .dat files are zero (no statistical error)",
     }
+
+
+def _bte_widths(spec, res, input_hash) -> dict:
+    """FWHM (cm^-1) of every optical mode from a bte run (ADR-0060)."""
+    from ..solvers.bte import gamma_linewidths, widths_for_modes
+
+    bw = gamma_linewidths(spec["load_bte"], input_hash, spec["temperature"])
+    f = np.array([m["frequency_THz"] for m in res["modes"]])
+    w, n_fb, dmax = widths_for_modes(bw, f, float(spec["fwhm_cm"]) / _CM_PER_THZ)
+    opt = np.array([not m["acoustic"] for m in res["modes"]])
+    n_fb_opt = int(np.sum(~(bw["fwhm_THz"] > 0) & opt))
+    out = {k: v for k, v in bw.items() if k not in ("frequencies_THz", "fwhm_THz")}
+    out.update(source="bte", fwhm_cm=w[opt] * _CM_PER_THZ, n_fallback=n_fb_opt,
+               max_freq_diff_THz=dmax)
+    return out
 
 
 def _lo_only(lo, opt, tol=1e-3) -> dict:
@@ -250,6 +279,17 @@ def _print_spectrum(s) -> None:
     print(f"\n[IR spectrum]  {s['n_points']} points to {s['grid_max']:.4g} {u}, "
           f"FWHM {min(s['fwhm_cm']):g}-{max(s['fwhm_cm']):g} cm^-1")
     print(f"  |eps(0) - eps_0| = {s['eps_at_zero_minus_eps_0']:.2e}")
+    lw = s["linewidth"]
+    if lw["source"] == "bte":
+        print(f"  linewidths: bte {lw['dir']} at {lw['temperature_K']:g} K"
+              + (" (interpolated)" if lw["interpolated"] else "")
+              + f", |f - f_bte| <= {lw['max_freq_diff_THz']:.4f} THz")
+        if lw["n_fallback"]:
+            print(f"  WARNING: {lw['n_fallback']} optical mode(s) without a bte "
+                  "width use fwhm_cm")
+        if lw["max_freq_diff_THz"] > 0.05:
+            print("  WARNING: the Gamma frequencies differ from the bte run's by "
+                  f"up to {lw['max_freq_diff_THz']:.3f} THz")
     for k, v in s["lo_nac"].items():
         print(f"  LO (NAC, q || {k}) : " + " ".join(f"{x:.3f}" for x in v) + f" {u}")
     for lab in ("xx", "yy", "zz"):

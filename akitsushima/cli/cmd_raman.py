@@ -17,6 +17,7 @@ import numpy as np
 
 from ..solvers import PhononCalculator
 from ..solvers.qha import relax_at_volume
+from ..solvers.bte import BTE_WIDTH_FREQ_TOL_THZ, gamma_linewidths, widths_for_modes
 from ..solvers.raman import (
     RAMAN_DEGENERACY_CM,
     auto_supercell,
@@ -61,10 +62,12 @@ _SECTION_KEYS = {
     "grid",
     "degeneracy_cm",
     "load_ifc",
+    "load_bte",
     "verbose",
 }
 
 # Console table: above this many sets only the strongest are printed.
+_CM_PER_THZ = 33.35640951981521
 _PRINT_MAX_SETS = 40
 _PRINT_TOP_SETS = 20
 
@@ -166,7 +169,7 @@ def _write_modes(path, label, res):
         fh.write(f"# Gamma modes of {label}: degenerate sets\n")
         fh.write(
             "# freq_cm deg acoustic ir_active raman_active n_ir n_raman "
-            "powder_intensity I_par I_perp rho thermal_factor "
+            "powder_intensity I_par I_perp rho thermal_factor fwhm_cm "
             + " ".join(f"I_{g}" for g in geos)
             + "\n"
         )
@@ -184,6 +187,7 @@ def _write_modes(path, label, res):
                 f"{x('n_ir', '{:.4f}')} {x('n_raman', '{:.4f}')} "
                 f"{x('powder_intensity')} {x('I_par')} {x('I_perp')} "
                 f"{x('rho', '{:.5f}')} {x('thermal_factor')} "
+                f"{x('fwhm_cm', '{:.4f}')} "
                 + " ".join(
                     "{:.6e}".format(r["geometry"][g]) for g in geos if "geometry" in r
                 )
@@ -247,6 +251,11 @@ def cmd_raman(args) -> int:
         return 1
     if sec.get("load_ifc") and len(structures) > 1:
         raise ValueError("raman.load_ifc takes one structure, not a structures list")
+    if sec.get("load_bte") and len(structures) > 1:
+        raise ValueError(
+            "raman.load_bte takes one structure (the cell of the bte run), "
+            "not a structures list"
+        )
     force_fn, r_cut = _cli_force_fn(pot_cfg, "cmd_raman")
     from ..fitting.force_fn import uses_esm
     from ..fitting.mlip_engine import check_mlip_for_solver
@@ -389,6 +398,26 @@ def cmd_raman(args) -> int:
                     )
                 )
                 res["lo_cm"][name] = w[3:].tolist()
+        if sec.get("load_bte"):
+            res["linewidth"] = _bte_widths(sec["load_bte"], in_hash, T, res, fwhm)
+            if is_root:
+                lw = res["linewidth"]
+                print(
+                    f"  linewidths     : bte {lw['dir']} at {T:g} K"
+                    + (" (interpolated)" if lw["interpolated"] else "")
+                    + f", |f - f_bte| <= {lw['max_freq_diff_THz']:.4f} THz"
+                )
+                if lw["n_fallback"]:
+                    print(
+                        f"  WARNING: {lw['n_fallback']} mode(s) without a bte width "
+                        f"use fwhm_cm {fwhm} cm^-1"
+                    )
+                if lw["max_freq_diff_THz"] > BTE_WIDTH_FREQ_TOL_THZ:
+                    print(
+                        "  WARNING: the Gamma frequencies differ from the bte run's "
+                        f"by up to {lw['max_freq_diff_THz']:.3f} THz (pre_relax, "
+                        "masses or force constants differ)"
+                    )
         t_sections.append((f"Modes and intensities [{k}]", _time.perf_counter() - t0))
         results.append(res)
         if verbose:
@@ -399,6 +428,21 @@ def cmd_raman(args) -> int:
     _print_output_files(out_dir)
     _print_timing_summary(t_sections, sum(t for _, t in t_sections))
     return 0
+
+
+def _bte_widths(bte_dir, in_hash, T, res, fwhm) -> dict:
+    """Per-set FWHM (cm^-1) from the Gamma linewidths of a bte run
+    (ADR-0060): the bte widths, matched by mode index and averaged over
+    each degenerate set; modes without a width take ``fwhm``."""
+    bw = gamma_linewidths(bte_dir, in_hash, T)
+    w, n_fb, dmax = widths_for_modes(
+        bw, np.asarray(res["frequencies_cm"]) / _CM_PER_THZ, fwhm / _CM_PER_THZ
+    )
+    for r in res["sets"]:
+        r["fwhm_cm"] = float(np.mean(w[r["modes"]]) * _CM_PER_THZ)
+    out = {k: v for k, v in bw.items() if k not in ("frequencies_THz", "fwhm_THz")}
+    out.update(n_fallback=n_fb, max_freq_diff_THz=dmax, source="bte")
+    return out
 
 
 def _print_structure(res):
@@ -444,6 +488,10 @@ def _print_structure(res):
 
 
 def _grid(results, fwhm, sec):
+    fwhm = min(
+        [fwhm]
+        + [r["fwhm_cm"] for res in results for r in res["sets"] if "fwhm_cm" in r]
+    )
     g = sec.get("grid") or {}
     fmax = max(r["frequency_cm"] for res in results for r in res["sets"])
     lo = float(g.get("min", 0.0))
@@ -517,8 +565,13 @@ def _write_outputs(out_dir, results, have_intensity, fwhm, sec):
                     out.append(cols[k]["std"] / m)
             return np.column_stack(out)
 
+        width = (
+            "BTE linewidths (fwhm_cm column of the modes file)"
+            if "linewidth" in results[0]
+            else f"FWHM {fwhm} cm^-1"
+        )
         note = (
-            f"# Raman spectrum per atom, Lorentzian FWHM {fwhm} cm^-1, "
+            f"# Raman spectrum per atom, Lorentzian {width}, "
             f"{len(results)} structure(s)\n"
         )
         np.savetxt(
@@ -538,7 +591,12 @@ def _write_outputs(out_dir, results, have_intensity, fwhm, sec):
             os.path.join(out_dir, "raman_spectrum.png"),
             grid,
             cols,
-            f"Raman ({len(results)} structure(s), FWHM {fwhm} cm$^{{-1}}$)",
+            f"Raman ({len(results)} structure(s), "
+            + (
+                "BTE linewidths)"
+                if "linewidth" in results[0]
+                else f"FWHM {fwhm} cm$^{{-1}}$)"
+            ),
         )
     with open(os.path.join(out_dir, "raman_results.json"), "w") as fh:
         json.dump(summary, fh, indent=1, default=_json_default)

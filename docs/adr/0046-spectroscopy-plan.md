@@ -1,5 +1,5 @@
 ---
-status: accepted (plan agreed 2026-11-24; decisions 5, 15 and 17 revised 2026-11-25 by ADR-0050); S1 done (ADR-0049, 0.3.0a11); S2 lowered; S3 done (ADR-0059, 0.4.0a10); S4 and S5 started 2026-12-01
+status: accepted (plan agreed 2026-11-24; decisions 5, 15 and 17 revised 2026-11-25 by ADR-0050); S1 done (ADR-0049, 0.3.0a11); S2 lowered; S3 done (ADR-0059, 0.4.0a10); S4 done (ADR-0060, 0.4.0a11); S5 started 2026-12-01
 ---
 
 # Displacement-based spectroscopy: Raman, IR eps(omega), linewidths, two-phonon DOS and ADPs
@@ -243,7 +243,7 @@ ADR-0017.
     | S1 | nozuchi shared parts (OUTCAR readers, site mapping), response-model interface, activity from characters, `raman` (BPM with given parameters, geometries, powder, constant FWHM, configuration average), checks 1-4 | 0.3.0a11 (done, ADR-0049) |
     | S2 | VASP finite differences (write / read back), BPM fit; check 5 when the user's VASP runs exist (does not block later stages) | 0.3.0a12 |
     | S3 | `dielectric.spectrum` (eps(omega), optics via the ported nozuchi optics) | 0.4.0a10 (done, ADR-0059) |
-    | S4 | BTE linewidths for Raman and IR (`load_bte`) | 0.3.0a14 |
+    | S4 | BTE linewidths for Raman and IR (`load_bte`) | 0.4.0a11 (done, ADR-0060) |
     | S5 | two-phonon DOS and U_ij in `phonon` | 0.3.0a15 |
 
     The versions were planned one lower; 0.3.0a10 went to ADR-0047
