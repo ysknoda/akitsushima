@@ -362,7 +362,11 @@ def test_cmd_neb_smoke(tmp_path):
     }
     yaml_path = tmp_path / "neb.yaml"
     _write_yaml(yaml_path, cfg)
-    assert cmd_neb(_ns(yaml_path)) == 0
+    # 100 steps do not reach fmax 0.1 here: since ADR-0064 an unconverged
+    # run exits 2 and writes POSCAR_CI and the result files.
+    assert cmd_neb(_ns(yaml_path)) == 2
+    out = tmp_path / "neb_out"
+    assert (out / "POSCAR_CI").exists() and (out / "neb_result.json").exists()
 
 
 @pytest.mark.slow

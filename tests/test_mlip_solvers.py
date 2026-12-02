@@ -85,12 +85,13 @@ def test_neb_and_tsa_run_on_an_mlip(models, tmp_path, monkeypatch):
         {"poscar_initial": "POSCAR_initial", "poscar_final": "POSCAR_final"},
         {"output_dir": "neb_out", "n_images": 3, "max_steps": 5, "verbose": False},
     )
-    assert _run(tmp_path, "neb", cfg) == 0
-    assert (tmp_path / "neb_out" / "POSCAR_TS").is_file()
+    # 5 steps: unconverged, exit 2 and POSCAR_CI (ADR-0064)
+    assert _run(tmp_path, "neb", cfg) == 2
+    assert (tmp_path / "neb_out" / "POSCAR_CI").is_file()
     cfg = _cfg(
         "tsa",
         models["atomic"],
-        {"poscar": "neb_out/POSCAR_TS"},
+        {"poscar": "neb_out/POSCAR_CI"},
         {"output_dir": "tsa_out", "irc_max_steps": 3, "verbose": False},
     )
     assert _run(tmp_path, "tsa", cfg) == 0
@@ -112,7 +113,7 @@ def test_neb_runs_on_a_tabular_mlip(models, tmp_path, monkeypatch):
         {"poscar_initial": "POSCAR_initial", "poscar_final": "POSCAR_final"},
         {"output_dir": "neb_out", "n_images": 3, "max_steps": 3, "verbose": False},
     )
-    assert _run(tmp_path, "neb", cfg) == 0
+    assert _run(tmp_path, "neb", cfg) == 2  # 3 steps: unconverged (ADR-0064)
 
 
 @pytest.mark.slow

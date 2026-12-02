@@ -315,8 +315,9 @@ def test_template_runs_as_shipped(key, tmp_path, monkeypatch):
     yaml_path.write_text(yaml.safe_dump(cfg))
 
     rc = _DISPATCH[_COMMAND[key]](_ns(yaml_path))
-    # active ships with label mode vasp_inputs: it stops, waiting for VASP
-    expected = 2 if key == "active" else 0
+    # active ships with label mode vasp_inputs: it stops, waiting for VASP;
+    # neb is shrunk to 5 steps and exits 2, unconverged (ADR-0064)
+    expected = 2 if key in ("active", "neb") else 0
     assert rc == expected, f"template {key!r} returned {rc}"
 
     section = cfg.get(_COMMAND[key], {})

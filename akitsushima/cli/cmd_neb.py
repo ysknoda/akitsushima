@@ -37,6 +37,10 @@ _OPTIMISER_KEYS = (
     "fire_f_dec",
     "fire_alpha0",
     "fire_f_alpha",
+    "intermediate_min_tol",
+    "rate_estimate",
+    "temperature",
+    "attempt_freq",
 )
 
 
@@ -74,9 +78,17 @@ def cmd_neb(args) -> int:
     print(f"  fmax_path     : {neb_cfg.get('fmax_path', fmax)} eV/A  (other images)")
     print(f"  step_size     : {neb_cfg.get('step_size', 0.1)} A  (per-atom norm)")
 
+    interpolation = str(neb_cfg.get("interpolation", "linear"))
+    perturb = float(neb_cfg.get("perturb_images", 0.0))
+    seed = int(neb_cfg.get("seed", 0))
     explicit_images = struct_cfg.get("images", None)
     try:
         if explicit_images:
+            if interpolation.strip().lower() != "linear" or perturb != 0.0:
+                raise ValueError(
+                    "neb: interpolation / perturb_images act on an interpolated path "
+                    "and cannot be used with structure.images (ADR-0064)."
+                )
             structs = []
             for p in explicit_images:
                 d = _check_poscar(p)
@@ -104,13 +116,16 @@ def cmd_neb(args) -> int:
                 return 1
             check_endpoint_consistency([d_is, d_fs], labels=[path_is, path_fs])
             n_img = int(neb_cfg.get("n_images", 5))
-            chain = NEBChain.linear_interpolation(
+            chain = NEBChain.from_endpoints(
                 d_is["positions"],
                 d_fs["positions"],
                 d_is["lattice"],
                 d_is["atom_types"],
                 force_fn,
                 n_images=n_img,
+                interpolation=interpolation,
+                perturb=perturb,
+                seed=seed,
                 k_spring=k_spring,
                 climbing=climbing,
                 r_cut=r_cut,
@@ -120,7 +135,10 @@ def cmd_neb(args) -> int:
             print("\n[Images]")
             print(f"  IS      : {path_is}")
             print(f"  FS      : {path_fs}")
-            print(f"  n_images: {n_img} (interpolated)")
+            print(
+                f"  n_images: {n_img} ({interpolation} interpolation"
+                + (f", perturbed {perturb:g} A, seed {seed})" if perturb else ")")
+            )
 
         n_frozen = int(chain.fix_atoms.sum())
         if n_frozen:
@@ -167,8 +185,18 @@ def cmd_neb(args) -> int:
             + (f"   Fmax_path : {f_path:.4e} eV/A" if f_path is not None else "")
         )
 
+    if result.get("rate"):
+        r = result["rate"]
+        print(
+            f"  k_Arrh    : {r['rate_per_s']:.4e} 1/s  (T={r['temperature_K']:g} K, "
+            f"nu={r['attempt_freq_Hz']:.2e} Hz; order of magnitude only)"
+        )
+    for w in result.get("warnings", []):
+        print(f"  WARNING: {w}")
+
     _print_output_files(output_dir)
     _print_timing_summary(
         [(f"NEB optimisation ({result.get('n_steps', '?')} steps)", t_run)], t_run
     )
-    return 0
+    # 0 converged, 2 stopped unconverged (3, TS check failed, from ADR-0065).
+    return int(result["exit_code"])
