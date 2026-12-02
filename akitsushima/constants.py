@@ -1,23 +1,30 @@
 """Physical constants (eV / A / amu / fs unit system) and atomic masses."""
 import math
 
-EV_PER_JOULE = 6.241509074e18          # J  -> eV
+# CODATA 2018 (ADR-0067).  e and k_B are exact by the 2019 SI
+# definition; every eV <-> SI conversion below derives from these two
+# lines, so no rounded copy of e can drift from them.  (Until 0.4.0a16
+# EV_PER_JOULE was 6.241509074e18 and ELECTRON_CHARGE 1.60217663e-19,
+# rounded to 10 and 9 digits: K_E was 5e-9, EV_ANG_TO_AMU_ANG_FS2 2.5e-9
+# and K_B 7e-11 relative off.)
+ELECTRON_CHARGE = 1.602176634e-19      # C (exact)
+EV_PER_JOULE = 1.0 / ELECTRON_CHARGE   # J -> eV
+AMU_KG = 1.66053906660e-27             # kg (CODATA 2018)
 ANGSTROM = 1.0e-10                     # m
-K_E_SI = 8.9875517923e9                # N m^2 C^-2
-ELECTRON_CHARGE = 1.60217663e-19       # C
-K_B_SI = 1.380649e-23                  # J K^-1
+K_E_SI = 8.9875517923e9                # N m^2 C^-2 (CODATA 2018)
+K_B_SI = 1.380649e-23                  # J K^-1 (exact)
 
 # k_e . e^2 in eV.A
-K_E = K_E_SI * ELECTRON_CHARGE**2 / ANGSTROM * EV_PER_JOULE   # ~= 14.3996 eV.A
+K_E = K_E_SI * ELECTRON_CHARGE / ANGSTROM                      # = 14.399645478 eV.A
 # Boltzmann constant in eV K^-1
-K_B = K_B_SI * EV_PER_JOULE                                    # ~= 8.6173e-5 eV K^-1
+K_B = K_B_SI / ELECTRON_CHARGE                                 # = 8.617333262e-5 eV K^-1
 
 # Unit conversion: eV/A -> amu.A/fs^2
 # F [eV/A] = m [amu] . a [A/fs^2]
-# 1 eV = 1.60218e-19 J ; 1 amu = 1.66054e-27 kg ; 1 fs = 1e-15 s
-# a [m/s^2] = F[N] / m[kg] = F[eV/A] * 1.60218e-19/(1e-10) / (m[amu]*1.66054e-27)
+# 1 eV = e J ; 1 amu = AMU_KG kg ; 1 fs = 1e-15 s
+# a [m/s^2] = F[N] / m[kg] = F[eV/A] * e/(1e-10) / (m[amu]*AMU_KG)
 # a [A/fs^2] = a[m/s^2] * 1e-10 / (1e-15)^2 = a[m/s^2] * 1e20
-EV_ANG_TO_AMU_ANG_FS2 = (1.60217663e-19 / 1.0e-10) / (1.66053906660e-27) * 1.0e-20
+EV_ANG_TO_AMU_ANG_FS2 = (ELECTRON_CHARGE / ANGSTROM) / AMU_KG * 1.0e-20
 # ~= 9.6485e-3  (i.e. 1 eV/A ~= 0.009649 amu.A/fs^2)
 
 # Speed of light in vacuum, exact by the SI definition of the metre:
@@ -43,12 +50,11 @@ SPEED_OF_LIGHT_CM_FS = SPEED_OF_LIGHT_CM_S * 1.0e-15  # cm fs^-1 (= 2.99792458e-
 FREQ_RAD_FS_TO_WAVENUMBER_CM = 1.0 / (2.0 * math.pi * SPEED_OF_LIGHT_CM_FS)
 # ~= 5308.837458876 cm^-1 per (rad/fs)
 
-# Stress/pressure unit conversion.  1 eV/A^3 = 160.2176621 GPa (from
-# 1 eV = 1.602176634e-19 J and 1 A^3 = 1e-30 m^3: 1 eV/A^3 =
-# 1.602176634e11 Pa = 160.2176634 GPa, rounded to the precision used
-# throughout this codebase).  1 GPa = 10 kbar exactly (1 bar = 1e5 Pa),
-# so 1 eV/A^3 = 1602.176621 kbar.
-EV_ANG3_TO_GPA  = 160.2176621           # eV/A^3 -> GPa
+# Stress/pressure unit conversion: 1 eV/A^3 = e / 1e-30 m^3 =
+# 1.602176634e11 Pa = 160.2176634 GPa (it was 160.2176621, CODATA 2014's
+# e, until 0.4.0a16; ADR-0067).  1 GPa = 10 kbar exactly (1 bar = 1e5 Pa),
+# so 1 eV/A^3 = 1602.176634 kbar.
+EV_ANG3_TO_GPA  = ELECTRON_CHARGE / ANGSTROM**3 * 1.0e-9   # eV/A^3 -> GPa
 EV_ANG3_TO_KBAR = EV_ANG3_TO_GPA * 10.0  # eV/A^3 -> kbar (VASP OUTCAR "kB")
 
 # VASP OUTCAR "in kB" -> this codebase's stress, in eV/A^3.

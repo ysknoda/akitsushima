@@ -7,6 +7,7 @@ import time as _time
 from ..solvers import TransitionStateAnalyser
 from ..solvers.config_bridge import _build_force_fn_from_yaml
 from .common import (
+    _check_poscar,
     _check_structure,
     _structure_file,
     _check_yaml,
@@ -46,6 +47,11 @@ def cmd_tsa(args) -> int:
     print(f"  run_irc       : {tsa_cfg.get('run_irc',True)}")
     print(f"  temperature   : {T} K  (for TST rate)")
     print(f"  wigner        : {tsa_cfg.get('wigner',False)}")
+    if "E_init" in tsa_cfg and tsa_cfg.get("E_init") is not None:
+        print("ERROR: tsa.E_init is not enough for the rate since ADR-0067 (the "
+              "partition functions need the initial state's frequencies); give "
+              "tsa.poscar_initial, a relaxed initial structure, instead.")
+        return 1
     if "threshold" in tsa_cfg:
         print("ERROR: tsa.threshold (an eigenvalue cutoff) was replaced by "
               "tsa.zero_mode_tol in meV (ADR-0065).")
@@ -102,21 +108,36 @@ def cmd_tsa(args) -> int:
     # when run_irc is disabled, fall back to an explicit tsa.E_init
     # config value, or skip the rate calculation entirely with a clear
     # message rather than crash.
+    # ADR-0067: the rate needs the initial state's frequencies, so its
+    # structure: the lower IRC end, or tsa.poscar_initial (relaxed).
     E_init = None
+    pos_init = None
     if irc_result is not None:
-        E_init = min(irc_result["e_forward"], irc_result["e_backward"])
-    elif tsa_cfg.get("E_init") is not None:
-        E_init = float(tsa_cfg["E_init"])
+        side = ("forward" if irc_result["e_forward"] <= irc_result["e_backward"]
+                else "backward")
+        E_init = irc_result[f"e_{side}"]
+        pos_init = irc_result[f"pos_{side}"]
+    elif tsa_cfg.get("poscar_initial"):
+        d_init = _check_poscar(str(tsa_cfg["poscar_initial"]))
+        if d_init is None:
+            return 1
+        pos_init = d_init["positions"]
 
     k = None
-    if E_init is not None:
+    if pos_init is not None:
         t0 = _time.perf_counter()
-        k = tsa.reaction_rate(T=T, E_init=E_init, delta_hess=delta,
-                              wigner=tsa_cfg.get("wigner",False))
+        try:
+            k = tsa.reaction_rate(T=T, E_init=E_init, delta_hess=delta,
+                                  wigner=tsa_cfg.get("wigner",False),
+                                  initial_positions=pos_init,
+                                  zero_mode_tol=zero_mode_tol,
+                                  quantum=tsa_cfg.get("quantum", True))
+        except ValueError as exc:
+            print(f"\n  Skipping the TST rate: {exc}")
         t_sections.append(("Reaction rate (TST)", _time.perf_counter()-t0))
     else:
-        print("\n  Skipping TST rate: no E_init available "
-              "(enable tsa.run_irc, or set tsa.E_init explicitly).")
+        print("\n  Skipping TST rate: no initial state "
+              "(enable tsa.run_irc, or set tsa.poscar_initial).")
 
     tsa.report(output_dir=output_dir, delta=delta)
 
@@ -137,14 +158,17 @@ def cmd_tsa(args) -> int:
     print(f"  # imaginary modes  : {mode_result['n_negative']}")
     if k is not None:
         print(f"\n[Reaction rate  (T={T:.0f} K)]")
-        print(f"  k (TST)            : {k:.4e} s^-1")
-        # ADR-0003 (tsa finding): say which approximation this is -- for
-        # the SW Si vacancy hop the harmonic (Vineyard) rate is 11x / 5x
-        # larger (63 / 215 atoms, example/neb/check_neb_tsa.json).
-        print("                       (k_B T / h) exp(-E_a / k_B T): "
-              "Q_TS/Q_IS = 1 assumed,")
-        print("                       not the harmonic (Vineyard) "
-              "prefactor from the mode frequencies")
+        r = tsa.last_rate
+        print(f"  k (harmonic TST)   : {k:.4e} s^-1  "
+              f"({'quantum' if r['quantum'] else 'classical'} oscillators"
+              + (f", kappa_Wigner {r['kappa_wigner']:.4f}" if r['kappa_wigner'] != 1.0
+                 else "") + ")")
+        print(f"  prefactor          : {r['prefactor_Hz']:.4e} Hz  "
+              f"(k exp(Ea/kT) without kappa; Ea = {r['Ea_eV']:.4f} eV)")
+        print(f"  classical limit    : k = {r['classical_rate_per_s']:.4e} s^-1, "
+              f"Vineyard nu* = {r['vineyard_prefactor_Hz']:.4e} Hz")
+        print(f"  zero-point energy  : IS {r['zpe_is_eV']:.4f} eV, TS {r['zpe_ts_eV']:.4f} eV "
+              f"({r['n_modes_is']} / {r['n_modes_ts']} modes)")
     if irc_result is not None:
         # Bug-fix note (S6/S7): run_irc() (fixed in S6 to return a proper
         # dict instead of a bare tuple) returns e_forward/e_backward/

@@ -279,6 +279,16 @@
 > (ADR-0062).  Behaviour change: running the same `neb` input twice now
 > continues the first run (set `restart: false` to start afresh).
 >
+> 0.4.0a17 (ADR-0067): every eV <-> SI conversion derives from the exact
+> e = 1.602176634e-19 C (it was rounded to 9-10 digits): Coulomb energies
+> change by 5e-9, MD time steps by 2.5e-9 and pressures by 8e-9 relative,
+> and ESM uses the same e^2/(4 pi eps0) as Ewald.  `tsa`'s rate is the
+> harmonic TST rate with quantum (default) or classical partition
+> functions of the initial state and the saddle (it assumed
+> Q_TS/Q_IS = 1); the classical one equals `neb`'s `htst`.  **Breaking**:
+> `reaction_rate` needs `initial_positions`, and `tsa` takes the initial
+> state from the IRC or `poscar_initial` (`E_init` is refused).
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -448,7 +458,7 @@ O(dz^2 q^2): ~20 meV per +-1 ion at dz = 0.125 A, 1.3 at dz = 0.031 A.
 ### Post-processing
 
 - **CI-NEB** — Climbing-image nudged elastic band: improved tangent, global or per-image FIRE / Quick-Min / SD, frozen atoms, separate climbing-image and path tolerances (ported from yamatsumi, ADR-0062)
-- **`TransitionStateAnalyser`** — Hessian (full or partial), TS verdict with zero-mode tolerance and tangent alignment (ADR-0065), IRC, Eyring and harmonic (Vineyard) rates
+- **`TransitionStateAnalyser`** — Hessian (full or partial), TS verdict with zero-mode tolerance and tangent alignment (ADR-0065), IRC, harmonic TST rate with quantum or classical partition functions (ADR-0067)
 - **`PhononCalculator`** — Finite-displacement force constants, band structure, DOS, Debye temperature, `thermal_properties` (F, U, S, C_v, Theta_D(T); ADR-0018), `two_phonon_dos` and `thermal_displacements` (U_ij; ADR-0061)
 - **`ThermalConductivityCalculator`** — Green-Kubo MD + Slack-Debye estimate
 - **`ElasticConstantsCalculator`, `elastic_moduli`** — elastic tensor and polycrystalline moduli (ADR-0017)

@@ -91,7 +91,8 @@ def test_dielectric_spectrum_mgo_lst_and_files(tmp_path, monkeypatch):
     e = np.loadtxt(out / "dielectric_eps.dat")
     hdr = (out / "dielectric_eps.dat").read_text().splitlines()[0]
     assert hdr.split()[1:4] == ["freq_THz", "eps_re_xx", "eps_im_xx"]
-    assert e[0, 1] == pytest.approx(r["epsilon_0"][0][0], rel=1e-12)
+    # the .dat column is written "%.10e": up to 5e-11 relative of rounding
+    assert e[0, 1] == pytest.approx(r["epsilon_0"][0][0], rel=1e-10)
     assert np.all(e[:, -2:] == 0.0)  # error columns: no statistical error
     q = np.loadtxt(out / "dielectric_optics.dat")
     assert q.shape[1] == 1 + 4 * 5 and q[:, 3].max() < 1.0
