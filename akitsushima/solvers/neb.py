@@ -40,19 +40,29 @@ from ..io.poscar import write_poscar
 from ..utils.mpi import _mpi_allreduce_sum, _mpi_domain_split, _mpi_rank, local_only
 from ..utils.optional_matplotlib import have_matplotlib, plt
 from ..utils.timing import TimingCollector
+from . import neb_profile as npr
 
 __all__ = [
     "ImageOptimiserState",
     "NEBChain",
     "NEBOptimiser",
     "check_endpoint_consistency",
+    "idpp_interpolate",
     "neb_image_force",
+    "perturb_images",
     "step_fire",
     "step_quickmin",
     "step_sd",
     "tangent_vector",
     "unwrap_against",
 ]
+
+
+def _package_version() -> str:
+    from .. import __version__
+
+    return __version__
+
 
 OPTIMIZERS = ("fire_global", "fire", "quickmin", "sd")
 
@@ -365,6 +375,133 @@ def _fix_or_none(s: dict) -> np.ndarray | None:
 
 
 # ====================================================================== #
+#  Initial path: IDPP and perturbation (ported from yamatsumi)             #
+# ====================================================================== #
+
+_MIN_PAIR_DISTANCE = 1e-8  # A; closer distinct atoms are a duplicated-atom input error
+
+
+def _pairwise_mic(
+    pos: np.ndarray, lattice: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """(N, N, 3) minimum-image displacements R_j - R_i and (N, N)
+    distances, by fractional rounding (yamatsumi ``_pairwise_cartesian``)."""
+    inv = np.linalg.inv(lattice)
+    frac = pos @ inv
+    d = frac[None, :, :] - frac[:, None, :]
+    d -= np.round(d)
+    cart = d @ lattice
+    return cart, np.linalg.norm(cart, axis=2)
+
+
+def _reject_coincident_atoms(
+    label: str, dist: np.ndarray, off_diag: np.ndarray
+) -> None:
+    too_close = (dist < _MIN_PAIR_DISTANCE) & off_diag
+    if np.any(too_close):
+        i, j = (int(x) for x in np.argwhere(too_close)[0])
+        raise ValueError(
+            f"IDPP interpolation: atoms {i + 1} and {j + 1} of the {label} endpoint are "
+            f"{dist[i, j]:.3e} A apart (a duplicated atom?).  IDPP weights pairs by "
+            "1/d^4 and cannot use a zero separation; interpolation: linear is unaffected."
+        )
+
+
+def idpp_interpolate(
+    pos_init: np.ndarray,
+    pos_final: np.ndarray,
+    lattice: np.ndarray,
+    n_images: int,
+    fix_atoms: np.ndarray | None = None,
+    max_steps: int = 300,
+    force_tol: float = 1e-3,
+    step_size: float = 0.01,
+) -> list[np.ndarray]:
+    """Image-dependent pair potential path (Smidstrup et al., J. Chem.
+    Phys. 140, 214106 (2014)) as yamatsumi builds it
+    (``idpp_interpolate_images``): starting from the linear minimum-image
+    path, each intermediate image is relaxed on its own by steepest
+    descent (fixed step *step_size* [A] for the atom with the largest
+    gradient) towards the linearly interpolated pair-distance matrix,
+    weighted 1/D^4, until the largest per-atom gradient norm is below
+    *force_tol*.  Endpoints are untouched; frozen components never move.
+    Returns the full list of Cartesian images, endpoints included (the
+    final one unwrapped against the initial one).
+    """
+    lattice = np.asarray(lattice, dtype=float)
+    pos_init = np.asarray(pos_init, dtype=float)
+    final_u, _ = unwrap_against(pos_init, np.asarray(pos_final, dtype=float), lattice)
+    n = len(pos_init)
+    free = (
+        np.ones((n, 3))
+        if fix_atoms is None
+        else (~np.asarray(fix_atoms, bool)).astype(float)
+    )
+    off = ~np.eye(n, dtype=bool)
+    _, d0 = _pairwise_mic(pos_init, lattice)
+    _, d1 = _pairwise_mic(final_u, lattice)
+    _reject_coincident_atoms("initial", d0, off)
+    _reject_coincident_atoms("final", d1, off)
+
+    images = [pos_init.copy()]
+    for k in range(1, n_images + 1):
+        t = k / (n_images + 1)
+        target = d0 + t * (d1 - d0)
+        w = np.zeros_like(target)
+        w[off] = 1.0 / target[off] ** 4
+        pos = pos_init + t * (final_u - pos_init)
+        for _ in range(max_steps):
+            cart, dist = _pairwise_mic(pos, lattice)
+            unit = cart / (dist + np.eye(n))[:, :, None]
+            coef = w * (dist - target)
+            grad = -2.0 * np.einsum("ij,ijc->ic", coef, unit) * free
+            g_max = float(np.max(np.linalg.norm(grad, axis=1)))
+            if g_max < force_tol:
+                break
+            pos = pos - (step_size / g_max) * grad
+        images.append(pos)
+    images.append(final_u)
+    return images
+
+
+def perturb_images(
+    images: list[np.ndarray],
+    amplitude: float,
+    seed: int,
+    fix_atoms: np.ndarray | None = None,
+) -> list[np.ndarray]:
+    """Displace the free components of every intermediate image by a
+    random vector whose largest per-atom norm is *amplitude* [A],
+    reproducibly for *seed* (yamatsumi ``perturb_images``, ADR 0019).
+    Each atom gets a random direction and a length uniform in (0, 1]
+    before the common rescaling; with no frozen component the mean is
+    removed.  Endpoints are returned unchanged."""
+    if amplitude <= 0.0:
+        return [np.asarray(p, dtype=float).copy() for p in images]
+    rng = np.random.default_rng(seed)
+    n = len(images[0])
+    free = (
+        np.ones((n, 3))
+        if fix_atoms is None
+        else (~np.asarray(fix_atoms, bool)).astype(float)
+    )
+    out = [np.asarray(images[0], dtype=float).copy()]
+    for img in images[1:-1]:
+        d = rng.normal(size=(n, 3))
+        norms = np.linalg.norm(d, axis=1)
+        d *= (rng.uniform(0.0, 1.0, size=n) / np.where(norms > 0, norms, 1.0))[:, None]
+        d = d * free
+        if free.all():
+            d -= d.mean(axis=0)
+        largest = float(np.linalg.norm(d, axis=1).max())
+        if largest > 0.0:
+            d *= amplitude / largest
+        out.append(np.asarray(img, dtype=float) + d)
+    out.append(np.asarray(images[-1], dtype=float).copy())
+    return out
+
+
+# ====================================================================== #
 #  Chain                                                                   #
 # ====================================================================== #
 
@@ -511,6 +648,74 @@ class NEBChain:
             images.append(pos_init + t * d_cart)
         images.append(np.asarray(pos_final, dtype=float).copy())
 
+        return cls(images, lattice, atom_types, force_fn, **kwargs)
+
+    @classmethod
+    def from_endpoints(
+        cls,
+        pos_init: np.ndarray,
+        pos_final: np.ndarray,
+        lattice: np.ndarray,
+        atom_types: list,
+        force_fn: Callable,
+        n_images: int = 5,
+        interpolation: str = "linear",
+        perturb: float = 0.0,
+        seed: int = 0,
+        idpp_max_steps: int = 300,
+        idpp_tol: float = 1e-3,
+        idpp_step: float = 0.01,
+        **kwargs,
+    ) -> "NEBChain":
+        """
+        Build a NEBChain from two endpoints with yamatsumi's initial-path
+        options (ADR-0062 decisions 14 and 15).
+
+        Parameters
+        ----------
+        interpolation : ``linear`` (minimum-image straight line) or
+                        ``idpp`` (:func:`idpp_interpolate`).
+        perturb       : largest per-atom displacement [A] of a seeded
+                        random perturbation of the intermediate images
+                        (:func:`perturb_images`); 0 = none.
+        seed          : RNG seed of the perturbation.
+        idpp_*        : IDPP steps, gradient tolerance and step length [A].
+        **kwargs      : passed to NEBChain.__init__ (k_spring, climbing,
+                        r_cut, fix_atoms, ...).
+        """
+        mode = str(interpolation).strip().lower()
+        fix = kwargs.get("fix_atoms")
+        if mode == "linear":
+            chain = cls.linear_interpolation(
+                pos_init,
+                pos_final,
+                lattice,
+                atom_types,
+                force_fn,
+                n_images=n_images,
+                **kwargs,
+            )
+            images = chain.images
+        elif mode == "idpp":
+            images = idpp_interpolate(
+                pos_init,
+                pos_final,
+                lattice,
+                n_images,
+                fix_atoms=fix,
+                max_steps=idpp_max_steps,
+                force_tol=idpp_tol,
+                step_size=idpp_step,
+            )
+        else:
+            raise ValueError(
+                f"NEBChain: interpolation must be 'linear' or 'idpp', got {interpolation!r}"
+            )
+        if perturb < 0.0:
+            raise ValueError(f"NEBChain: perturb must be >= 0, got {perturb}")
+        if mode == "linear" and perturb == 0.0:
+            return chain
+        images = perturb_images(images, perturb, seed, fix_atoms=fix)
         return cls(images, lattice, atom_types, force_fn, **kwargs)
 
     # ------------------------------------------------------------------ #
@@ -756,8 +961,23 @@ class NEBOptimiser:
         fire_f_dec: float = DEFAULT_FIRE_F_DEC,
         fire_alpha0: float = DEFAULT_FIRE_ALPHA0,
         fire_f_alpha: float = DEFAULT_FIRE_F_ALPHA,
+        intermediate_min_tol: float = 10.0,
+        rate_estimate: str = "none",
+        temperature: float = 300.0,
+        attempt_freq: float = 1e13,
     ):
 
+        rate_mode = str(rate_estimate).strip().lower()
+        if rate_mode not in ("none", "arrhenius"):
+            raise ValueError(
+                f"NEBOptimiser: rate_estimate must be 'none' or 'arrhenius' "
+                f"(htst comes with ADR-0065), got {rate_estimate!r}"
+            )
+        if rate_mode == "arrhenius" and (temperature <= 0.0 or attempt_freq <= 0.0):
+            raise ValueError(
+                "NEBOptimiser: rate_estimate arrhenius needs temperature > 0 and "
+                f"attempt_freq > 0 (got {temperature}, {attempt_freq})"
+            )
         opt = str(optimizer).strip().lower()
         if opt not in OPTIMIZERS:
             raise ValueError(
@@ -805,6 +1025,10 @@ class NEBOptimiser:
         self.output_dir = output_dir
         self.verbose = verbose
         self.print_every = print_every
+        self.intermediate_min_tol = float(intermediate_min_tol)
+        self.rate_estimate = rate_mode
+        self.temperature = float(temperature)
+        self.attempt_freq = float(attempt_freq)
         self._tc = TimingCollector(enabled=timing)
 
     # ------------------------------------------------------------------ #
@@ -1033,6 +1257,12 @@ class NEBOptimiser:
                 )
 
         # ---- Output -------------------------------------------------------
+        if not converged and step >= 0:
+            # The last step moved the images and evaluated them again: the
+            # residuals and the step number of the record are those of the
+            # path as it now stands, not of the check before the move.
+            step += 1
+            _, f_ci, f_path = self.converged(ci_active)
         if not converged and self.verbose:
             print(
                 f"\n  CI-NEB: NOT CONVERGED after {self.max_steps} steps. "
@@ -1047,12 +1277,34 @@ class NEBOptimiser:
             )
 
         s_arr, e_arr = chain.reaction_path()
+        record = self._build_record(converged, step, f_ci, f_path)
         if _mpi_rank == 0:
-            self._save_path(s_arr, e_arr)
-            self._save_ts_poscar()
+            self._save_path(s_arr, e_arr, record)
+            self._save_geometry(record["geometry_file"])
             self._save_all_images()
+            npr.write_neb_dat(
+                os.path.join(self.output_dir, "neb.dat"),
+                [row["distance_Ang"] for row in record["images"]],
+                [row["dE_eV"] for row in record["images"]],
+                [row["force_along_path"] for row in record["images"]],
+            )
+            npr.write_result_files(self.output_dir, record, _package_version())
+            if self.verbose:
+                for w in record["warnings"]:
+                    print(f"  WARNING: {w}")
+                if record["rate"]:
+                    r = record["rate"]
+                    print(
+                        f"  Arrhenius rate estimate: {r['rate_per_s']:.4e} 1/s  "
+                        f"(T={r['temperature_K']:.1f} K, nu={r['attempt_freq_Hz']:.2e} Hz; "
+                        "order of magnitude only)"
+                    )
+                print(
+                    f"  Result     -> {os.path.join(self.output_dir, npr.RESULT_TXT)} "
+                    "(and .json, neb.dat)"
+                )
             if have_matplotlib():
-                self._plot_path(s_arr, e_arr)
+                self._plot_path(s_arr, e_arr, record)
 
         self._tc.stop("total")  # timing
         _timing = self._tc.summary()
@@ -1060,8 +1312,11 @@ class NEBOptimiser:
             self._tc.print_summary(label="NEBOptimiser")
 
         return {
+            **record,
+            "exit_code": npr.exit_code(record),
             "converged": converged,
-            "n_steps": step + 1,
+            # steps taken: the converged check at `step` took no move
+            "n_steps": step + 1 if converged else step,
             "activation_energy": chain.activation_energy,
             "reverse_barrier": chain.reverse_barrier,
             "climbing_image_pos": chain.climbing_image_pos,
@@ -1082,31 +1337,84 @@ class NEBOptimiser:
     def _fix_for_output(self) -> np.ndarray | None:
         return self.chain.fix_atoms if self.chain.fix_atoms.any() else None
 
-    def _save_path(self, s: np.ndarray, e: np.ndarray) -> None:
+    def _build_record(self, converged: bool, step: int, f_ci, f_path) -> dict:
+        """The neb_result.json record of the path as it stands (ADR-0064)."""
+        chain = self.chain
+        endpoint_f = chain.endpoint_forces
+        forces = [endpoint_f[0], *chain.true_forces, endpoint_f[1]]
+        warnings = npr.intermediate_minimum_warnings(
+            chain.energies, self.intermediate_min_tol
+        ) + npr.endpoint_force_warnings(endpoint_f, self.fmax, chain.n_images + 1)
+        if converged:
+            ts = npr.not_checked("TS verification comes with ADR-0065 (0.4.0a15)")
+        else:
+            ts = npr.not_checked("path not converged (max_steps)")
+        return npr.build_result(
+            images=chain.images,
+            energies=chain.energies,
+            true_forces=forces,
+            tangents=chain.tangents,
+            free_mask=chain.free_mask,
+            ci_index=chain._ci_index + 1,
+            ci_active=chain.ci_active,
+            converged=converged,
+            stop_reason="converged" if converged else "max_steps",
+            step=step,
+            max_force_ci=f_ci,
+            max_force_path=f_path,
+            fmax=self.fmax,
+            fmax_path=self.fmax_path,
+            geometry_file="POSCAR_TS" if converged else "POSCAR_CI",
+            ts_verification=ts,
+            warnings=warnings,
+            rate_estimate=self.rate_estimate,
+            temperature=self.temperature,
+            attempt_freq=self.attempt_freq,
+        )
+
+    def _save_path(self, s: np.ndarray, e: np.ndarray, record: dict) -> None:
         path = os.path.join(self.output_dir, "neb_path.csv")
+        f_along = [row["force_along_path"] for row in record["images"]]
         with open(path, "w") as fh:
-            fh.write("image,arc_length_Ang,energy_eV,dE_eV\n")
+            fh.write(
+                "image,arc_length_Ang,energy_eV,dE_eV,force_along_path_eV_per_Ang\n"
+            )
             e0 = e[0]
-            fh.writelines(f"{i},{si:.6f},{ei:.6f},{ei - e0:.6f}\n" for i, (si, ei) in enumerate(zip(s, e)))
+            fh.writelines(
+                f"{i},{si:.6f},{ei:.6f},{ei - e0:.6f},{fi:.6f}\n"
+                for i, (si, ei, fi) in enumerate(zip(s, e, f_along))
+            )
         if self.verbose:
             print(f"  NEB path   -> {path}")
 
-    def _save_ts_poscar(self) -> None:
+    def _save_geometry(self, name: str) -> None:
+        """POSCAR_TS for a converged path, POSCAR_CI otherwise; the other
+        one is removed so a stale TS never sits beside a newer result
+        (yamatsumi ADR 0015)."""
         chain = self.chain
-        path = os.path.join(self.output_dir, "POSCAR_TS")
+        path = os.path.join(self.output_dir, name)
+        label = (
+            "Transition state"
+            if name == "POSCAR_TS"
+            else "Climbing image (not converged)"
+        )
         write_poscar(
             path,
             chain.lattice,
             chain.climbing_image_pos,
             chain.atom_types,
             title=(
-                f"Transition state  CI={chain._ci_index}  "
-                f"Ea={chain.activation_energy:.4f} eV"
+                f"{label}  CI={chain._ci_index}  Ea={chain.activation_energy:.4f} eV"
             ),
             fix_atoms=self._fix_for_output(),
         )
+        other = os.path.join(
+            self.output_dir, "POSCAR_CI" if name == "POSCAR_TS" else "POSCAR_TS"
+        )
+        if os.path.exists(other):
+            os.remove(other)
         if self.verbose:
-            print(f"  TS POSCAR  -> {path}")
+            print(f"  {name:10s} -> {path}")
 
     def _save_all_images(self) -> None:
         """Save every intermediate image as POSCAR_image_kkk (unwrapped)."""
@@ -1122,12 +1430,22 @@ class NEBOptimiser:
                 fix_atoms=self._fix_for_output(),
             )
 
-    def _plot_path(self, s: np.ndarray, e: np.ndarray) -> None:
+    def _plot_path(self, s: np.ndarray, e: np.ndarray, record: dict) -> None:
         chain = self.chain
         ci = chain._ci_index + 1  # index in full image list (incl. endpoints)
         fig, ax = plt.subplots(figsize=(7, 4))
         de = e - e[0]
-        ax.plot(s, de, "o-", color="steelblue", lw=2, ms=6, label="NEB path")
+        slopes = [-row["force_along_path"] for row in record["images"]]
+        xs, ys = npr.hermite_curve(s, de, slopes)
+        ax.plot(
+            xs,
+            ys,
+            "-",
+            color="steelblue",
+            lw=1.5,
+            label="Hermite spline (slope -F.tau)",
+        )
+        ax.plot(s, de, "o", color="steelblue", ms=6, label="NEB images")
         ax.plot(
             s[ci],
             de[ci],
@@ -1135,12 +1453,15 @@ class NEBOptimiser:
             color="crimson",
             ms=14,
             zorder=5,
-            label=f"TS  Ea={chain.activation_energy:.3f} eV",
+            label=f"{'TS' if record['converged'] else 'CI'}  Ea={chain.activation_energy:.3f} eV",
         )
         ax.axhline(0.0, color="grey", lw=0.8, ls="--")
         ax.set_xlabel("Arc length [A]")
         ax.set_ylabel("delta_E [eV]")
-        ax.set_title("CI-NEB energy profile")
+        ax.set_title(
+            "CI-NEB energy profile"
+            + ("" if record["converged"] else "  (NOT CONVERGED)")
+        )
         ax.legend()
         fig.tight_layout()
         path = os.path.join(self.output_dir, "neb_profile.png")

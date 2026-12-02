@@ -253,6 +253,15 @@
 > yamatsumi's per-atom norm.  Checked against yamatsumi step by step and
 > against ASE's NEB.
 >
+> 0.4.0a14 (ADR-0064): `neb` writes `neb_result.json` / `.txt`, `neb.dat`
+> (VTST layout) and the force along the path in `neb_path.csv`, plots
+> a Hermite spline through the images (slope -F.tau), warns about an
+> intermediate minimum or an unrelaxed endpoint, and can give an
+> Arrhenius estimate.  New initial-path options: `interpolation: idpp`
+> and a seeded `perturb_images`.  **Breaking**: an unconverged run exits
+> 2 and writes `POSCAR_CI` instead of `POSCAR_TS` (a stale `POSCAR_TS` is
+> removed).
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -617,6 +626,21 @@ The `neb:` keys correspond to yamatsumi's options (ADR-0062 decision 5):
 - A final endpoint written wrapped into the cell is unwrapped against
   the initial one; images keep unwrapped coordinates, so the written
   POSCARs form a continuous path.
+
+| key | yamatsumi | meaning | default |
+|---|---|---|---|
+| `interpolation` | `--path-interpolation` | initial path: `linear` or `idpp` (each image relaxed towards interpolated pair distances) | `linear` |
+| `perturb_images`, `seed` | same | largest per-atom random displacement of the images [A]; RNG seed | 0.0, 0 |
+| `intermediate_min_tol` | same | warn about an image this far below both neighbours [meV] | 10 |
+| `rate_estimate`, `temperature`, `attempt_freq` | same | `none` or `arrhenius`: k = nu exp(-Ea / kB T), an order-of-magnitude estimate [K, Hz] | `none`, 300, 1e13 |
+
+Output (ADR-0064): `neb_result.json` / `neb_result.txt` (convergence,
+barriers, spline maximum, rate, warnings; keys as yamatsumi's
+`yamatsumi_result.json`, with `ci_index` counted over the full chain),
+`neb.dat` (VTST nebbarrier.pl columns: image, s, dE, F.tau, image),
+`neb_path.csv`, `POSCAR_TS` (converged) or `POSCAR_CI` (not converged),
+`POSCAR_image_kkk` and `neb_profile.png`.  Exit code: 0 converged,
+2 stopped unconverged, 1 error.
 
 ### Elastic constants (ADR-0017)
 

@@ -557,6 +557,15 @@ neb:
   # quickmin_dt: 0.1        # unit mass (quickmin)
   # fire_dt0: 0.05          # unit mass, dimensionless; 0.1 for optimizer: fire
   # fire_dt_max: 0.5        # 1.0 for optimizer: fire
+  interpolation: linear     # linear | idpp (initial path; not with structure.images)
+  perturb_images: 0.0       # A, largest per-atom random displacement of the images
+  seed:        0            # RNG seed of perturb_images
+  intermediate_min_tol: 10  # meV, warn about an intermediate minimum deeper than this
+  rate_estimate: none       # none | arrhenius (k = nu exp(-Ea/kT), order of magnitude)
+  # temperature: 300        # K
+  # attempt_freq: 1.0e13    # Hz (nu)
+  # Exit code: 0 converged, 2 stopped unconverged (writes POSCAR_CI), 1 error.
+  # Results: neb_result.json / .txt, neb.dat (VTST layout), neb_path.csv
   verbose:     true
   timing:      false
 """
