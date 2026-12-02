@@ -238,6 +238,21 @@
 > completes the spectroscopy plan (ADR-0046) except S2 (VASP
 > polarisability), which waits.
 >
+> 0.4.0a13 (ADR-0062, ADR-0063): `neb` takes yamatsumi's CI-NEB core.
+> **Breaking**: the spring force is k (|R+| - |R-|) tau (it was
+> k (R+.tau - R-.tau)); the move cap is 0.1 A on each atom's
+> displacement norm (it was on the largest component); `fire_global`
+> (the former and default optimiser) resets when the climbing image moves
+> to another image; images are kept unwrapped (POSCARs may hold
+> fractional coordinates outside [0, 1)); Selective Dynamics in the
+> endpoints now freezes those components (it was ignored); `neb.log` has
+> separate climbing-image and path force columns and a dimensionless dt.
+> New: per-image `fire` / `quickmin` / `sd`, `step_size`, `ci_start_step`,
+> `fmax_path`, endpoint checks, and the bisection tangent for equal
+> energies.  `fmax` stays the largest force component, unlike
+> yamatsumi's per-atom norm.  Checked against yamatsumi step by step and
+> against ASE's NEB.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -406,7 +421,7 @@ O(dz^2 q^2): ~20 meV per +-1 ion at dz = 0.125 A, 1.3 at dz = 0.031 A.
 
 ### Post-processing
 
-- **CI-NEB** — Climbing-image nudged elastic band
+- **CI-NEB** — Climbing-image nudged elastic band: improved tangent, global or per-image FIRE / Quick-Min / SD, frozen atoms, separate climbing-image and path tolerances (ported from yamatsumi, ADR-0062)
 - **`TransitionStateAnalyser`** — Hessian, IRC, saddle-point verification, TST reaction rate
 - **`PhononCalculator`** — Finite-displacement force constants, band structure, DOS, Debye temperature, `thermal_properties` (F, U, S, C_v, Theta_D(T); ADR-0018), `two_phonon_dos` and `thermal_displacements` (U_ij; ADR-0061)
 - **`ThermalConductivityCalculator`** — Green-Kubo MD + Slack-Debye estimate
@@ -572,6 +587,36 @@ print(result["energy"] / 64, "eV/atom after relaxation")
 | `fit`    | Fit a classical potential (LJ / Mie / Morse / Born-Mayer / Yukawa / Buckingham / Stillinger-Weber / Tersoff / EAM) |
 | `dataset` | `fit` / `mlip` training set from VASP runs (vasprun.xml / OUTCAR), split by run |
 | `active` | Active learning: explore with an ensemble MLIP, select uncertain structures, label (VASP inputs / external code), retrain |
+
+### CI-NEB (ADR-0062, ADR-0063)
+
+```bash
+akitsushima --dump-default neb > neb.yaml   # Tersoff Si template
+akitsushima neb neb.yaml
+```
+
+The `neb:` keys correspond to yamatsumi's options (ADR-0062 decision 5):
+
+| key | yamatsumi | meaning | default |
+|---|---|---|---|
+| `n_images` | `--num-images` | intermediate images | 5 |
+| `k_spring` | `--spring-const` | spring constant [eV/A^2]; F_s = k (\|R+\| - \|R-\|) tau | 5.0 |
+| `fmax` | `--force-tol` | climbing image (every image while none climbs) [eV/A] | 0.05 |
+| `fmax_path` | `--path-force-tol` | the other images [eV/A] | `fmax` |
+| `max_steps` | `--max-iter` | optimiser steps | 500 |
+| `ci_start_step` | `--ci-start-iter` | first climbing step, counted from 0 (`--ci-start-iter` counts from 1) | 0 |
+| `optimizer` | `--optimizer` | `fire_global` (one FIRE over the chain) or per image `fire` / `quickmin` / `sd` | `fire_global` |
+| `step_size` | `--step-size` | largest per-atom displacement norm per step [A] | 0.1 |
+| `sd_alpha`, `quickmin_dt`, `fire_*` | same | SD step [A^2/eV]; time steps with unit mass (dimensionless) | 0.01, 0.1, FIRE 0.05/0.5 (`fire_global`) or 0.1/1.0 (`fire`) |
+
+- `fmax` and `fmax_path` compare the **largest Cartesian component**
+  of the NEB force, as `relax` does; yamatsumi compares the largest
+  per-atom norm, which is up to sqrt(3) times larger.
+- The endpoints must agree in atom count, species order, lattice
+  (1e-4 A) and Selective Dynamics; frozen components never move.
+- A final endpoint written wrapped into the cell is unwrapped against
+  the initial one; images keep unwrapped coordinates, so the written
+  POSCARs form a continuous path.
 
 ### Elastic constants (ADR-0017)
 

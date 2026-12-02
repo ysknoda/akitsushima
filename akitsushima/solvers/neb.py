@@ -2,238 +2,596 @@
 
 References
 ----------
-NEB              : Jonsson, Mills & Jacobsen (1998)
-Improved tangent : Henkelman & Jonsson, JCP 113, 9901 (2000)
-CI-NEB           : Henkelman, Uberuaga & Jonsson, JCP 113, 9978 (2000)
+NEB              : Jonsson, Mills & Jacobsen, in *Classical and Quantum
+                   Dynamics in Condensed Phase Simulations* (World
+                   Scientific, 1998), p. 385
+CI-NEB           : Henkelman, Uberuaga & Jonsson, JCP 113, 9901 (2000)
+Improved tangent : Henkelman & Jonsson, JCP 113, 9978 (2000)
 FIRE             : Bitzek et al., PRL 97, 170201 (2006)
+SD / Quick-Min   : VTST Tools optimizer semantics (SDALPHA, TIMESTEP,
+                   MAXMOVE), unit mass
+
+The NEB force, the per-image optimisers, the unwrapped chain and the
+endpoint checks are ported from yamatsumi (ADR-0062, ADR-0063).  The
+module-level kernels carry the names of their yamatsumi counterparts
+(``neb_forces._tangent_kernel`` -> :func:`tangent_vector`,
+``neb_forces._neb_force_kernel`` -> :func:`neb_image_force`,
+``optimizers.step_*`` -> :func:`step_sd` / :func:`step_quickmin` /
+:func:`step_fire`).  Definitions that differ on purpose (ADR-0062):
+
+* ``fmax`` / ``fmax_path`` compare the largest Cartesian force component
+  max |F_i,alpha| (the akitsushima convention, as in ``relax``); yamatsumi
+  compares the largest per-atom norm max_i |F_i|.
+* Steps are counted from 0 (``ci_start_step: 0`` = yamatsumi
+  ``--ci-start-iter 1``).
+* Masks: akitsushima's ``fix_atoms`` is True for a frozen degree of
+  freedom, yamatsumi's ``selective_dynamics`` True for a free one.  The
+  kernels here take the *free* mask, as yamatsumi's do.
 """
+
 import os
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
+from ..engine.neighborlist import neighbour_list_for, wrap_positions_into_cell
 from ..fitting.force_fn import call_force_fn
-
-from ..engine.neighborlist import NeighbourList, neighbour_list_for
 from ..io.poscar import write_poscar
 from ..utils.mpi import _mpi_allreduce_sum, _mpi_domain_split, _mpi_rank, local_only
 from ..utils.optional_matplotlib import have_matplotlib, plt
 from ..utils.timing import TimingCollector
 
-__all__ = ["NEBChain", "NEBOptimiser"]
+__all__ = [
+    "ImageOptimiserState",
+    "NEBChain",
+    "NEBOptimiser",
+    "check_endpoint_consistency",
+    "neb_image_force",
+    "step_fire",
+    "step_quickmin",
+    "step_sd",
+    "tangent_vector",
+    "unwrap_against",
+]
+
+OPTIMIZERS = ("fire_global", "fire", "quickmin", "sd")
+
+# Defaults (ADR-0062 decision 5).  yamatsumi's values are given where
+# they differ.
+DEFAULT_STEP_SIZE = 0.1  # A, per-atom norm (yamatsumi 0.05)
+DEFAULT_SD_ALPHA = 0.01  # A^2/eV, VTST SDALPHA
+DEFAULT_QUICKMIN_DT = 0.1  # unit mass, VTST TIMESTEP
+DEFAULT_FIRE_DT = {"fire_global": (0.05, 0.5), "fire": (0.1, 1.0)}
+DEFAULT_FIRE_N_MIN = 5
+DEFAULT_FIRE_F_INC = 1.1
+DEFAULT_FIRE_F_DEC = 0.5
+DEFAULT_FIRE_ALPHA0 = 0.1
+DEFAULT_FIRE_F_ALPHA = 0.99
+_LATTICE_TOL = 1e-4  # A, endpoint lattice agreement (yamatsumi)
+
+
+# ====================================================================== #
+#  Kernels (ported from yamatsumi)                                         #
+# ====================================================================== #
+
+
+def tangent_vector(
+    dR_plus: np.ndarray, dR_minus: np.ndarray, e_prev: float, e_i: float, e_next: float
+) -> np.ndarray:
+    """Improved tangent of one image (Henkelman & Jonsson, JCP 113, 9978
+    (2000)), unit length.
+
+    ``dR_plus = R_{i+1} - R_i`` and ``dR_minus = R_i - R_{i-1}`` (flat or
+    any shape).  Uphill neighbour at a monotonic image, energy-weighted
+    average at an extremum.  When both energy weights vanish (equal
+    energies), the bisection tangent dR-/|dR-| + dR+/|dR+| of the same
+    paper is used.  A zero vector is returned only when the image
+    coincides with both neighbours.  Same as yamatsumi ``_tangent_kernel``.
+    """
+    if e_next > e_i > e_prev:
+        t = dR_plus
+    elif e_next < e_i < e_prev:
+        t = dR_minus
+    else:
+        dE_plus = abs(e_next - e_i)
+        dE_minus = abs(e_i - e_prev)
+        w_max = max(dE_plus, dE_minus)
+        w_min = min(dE_plus, dE_minus)
+        if e_next > e_prev:
+            t = dR_plus * w_max + dR_minus * w_min
+        else:
+            t = dR_plus * w_min + dR_minus * w_max
+    norm = np.sqrt(np.sum(t * t))
+    if norm <= 1e-15:
+        n_plus = np.sqrt(np.sum(dR_plus * dR_plus))
+        n_minus = np.sqrt(np.sum(dR_minus * dR_minus))
+        t = np.zeros_like(dR_plus)
+        if n_plus > 1e-15:
+            t = t + dR_plus / n_plus
+        if n_minus > 1e-15:
+            t = t + dR_minus / n_minus
+        norm = np.sqrt(np.sum(t * t))
+    if norm > 1e-15:
+        return t / norm
+    return np.zeros_like(t)
+
+
+def neb_image_force(
+    F_true: np.ndarray,
+    tangent: np.ndarray,
+    dR_plus: np.ndarray,
+    dR_minus: np.ndarray,
+    k_spring: float,
+    is_ci: bool,
+) -> np.ndarray:
+    """NEB force of one image.
+
+    Climbing image: F - 2 (F.tau) tau, no spring.  Other images:
+    F_perp + k (|dR+| - |dR-|) tau, with k in eV/A^2.  Same as yamatsumi
+    ``_neb_force_kernel``.
+    """
+    proj = np.sum(F_true * tangent)
+    if is_ci:
+        return F_true - 2.0 * proj * tangent
+    norm_plus = np.sqrt(np.sum(dR_plus * dR_plus))
+    norm_minus = np.sqrt(np.sum(dR_minus * dR_minus))
+    f_spring = tangent * (k_spring * (norm_plus - norm_minus))
+    return (F_true - proj * tangent) + f_spring
+
+
+def _max_atom_norm(v: np.ndarray) -> float:
+    """Largest per-atom Euclidean norm of an (..., 3) array."""
+    v3 = np.asarray(v, dtype=float).reshape(-1, 3)
+    if v3.size == 0:
+        return 0.0
+    return float(np.sqrt(np.max(np.sum(v3 * v3, axis=1))))
+
+
+def cap_displacement(dx: np.ndarray, step_size: float) -> tuple[np.ndarray, float]:
+    """Scale *dx* so that no atom moves more than *step_size* [A].
+    Returns the (possibly scaled) displacement and the factor applied."""
+    d_max = _max_atom_norm(dx)
+    if d_max > step_size:
+        factor = step_size / d_max
+        return dx * factor, factor
+    return dx, 1.0
+
+
+class ImageOptimiserState:
+    """Per-image state of the Quick-Min and FIRE steppers (yamatsumi
+    ``OptimizerState``).  Velocities are Cartesian with unit mass, so dt
+    is dimensionless (the units of x = A, F = eV/A give v in sqrt(eV))."""
+
+    def __init__(
+        self,
+        n_atoms: int,
+        dt0: float = DEFAULT_FIRE_DT["fire"][0],
+        dt_max: float = DEFAULT_FIRE_DT["fire"][1],
+        n_min: int = DEFAULT_FIRE_N_MIN,
+        f_inc: float = DEFAULT_FIRE_F_INC,
+        f_dec: float = DEFAULT_FIRE_F_DEC,
+        alpha0: float = DEFAULT_FIRE_ALPHA0,
+        f_alpha: float = DEFAULT_FIRE_F_ALPHA,
+        sd_alpha: float = DEFAULT_SD_ALPHA,
+        quickmin_dt: float = DEFAULT_QUICKMIN_DT,
+    ):
+        self.n_atoms = int(n_atoms)
+        self.dt0 = float(dt0)
+        self.dt_max = float(dt_max)
+        self.n_min = int(n_min)
+        self.f_inc = float(f_inc)
+        self.f_dec = float(f_dec)
+        self.alpha0 = float(alpha0)
+        self.f_alpha = float(f_alpha)
+        self.sd_alpha = float(sd_alpha)
+        self.quickmin_dt = float(quickmin_dt)
+        self.full_reset()
+
+    def full_reset(self) -> None:
+        """Zero the velocity and restore dt, alpha and the counter (done on
+        a climbing-image change)."""
+        self.velocity = np.zeros((self.n_atoms, 3))
+        self.dt = self.dt0
+        self.alpha = self.alpha0
+        self.n_pos = 0
+
+
+def step_sd(
+    pos: np.ndarray,
+    force: np.ndarray,
+    free: np.ndarray,
+    state: ImageOptimiserState,
+    step_size: float,
+) -> np.ndarray:
+    """Steepest descent: move ``sd_alpha * F`` with no atom moving more
+    than *step_size*.  Returns the new (N, 3) Cartesian positions."""
+    f = np.asarray(force, dtype=float) * free
+    if _max_atom_norm(f) < 1e-10:
+        return pos
+    dx, _ = cap_displacement(f * state.sd_alpha, step_size)
+    return pos + dx
+
+
+def step_quickmin(
+    pos: np.ndarray,
+    force: np.ndarray,
+    free: np.ndarray,
+    state: ImageOptimiserState,
+    step_size: float,
+) -> np.ndarray:
+    """Quick-Min: keep the velocity component along F while it points
+    downhill, then v += F dt and move v dt.  When the move is capped, the
+    stored velocity is scaled by the same factor."""
+    f = (np.asarray(force, dtype=float) * free).ravel()
+    if _max_atom_norm(f) < 1e-10:
+        return pos
+    v = (state.velocity * free).ravel()
+    P = np.sum(v * f)
+    F_norm2 = np.sum(f * f)
+    if P > 0.0 and F_norm2 > 1e-20:
+        v = f * (P / F_norm2)
+    else:
+        v = np.zeros_like(f)
+    v = v + f * state.quickmin_dt
+    dx, factor = cap_displacement(v * state.quickmin_dt, step_size)
+    state.velocity = (v * factor).reshape(-1, 3) * free
+    return pos + dx.reshape(-1, 3)
+
+
+def step_fire(
+    pos: np.ndarray,
+    force: np.ndarray,
+    free: np.ndarray,
+    state: ImageOptimiserState,
+    step_size: float,
+) -> np.ndarray:
+    """FIRE of one image (Bitzek et al. 2006, as in yamatsumi
+    ``step_fire``): mixing and dt growth while P = F.v > 0, reset on
+    P <= 0, then v += F dt and move v dt, capped at *step_size* per atom
+    (the velocity itself is not capped).  The climbing image goes through
+    the same kernel with its inverted force."""
+    F = (np.asarray(force, dtype=float) * free).ravel()
+    v = (state.velocity * free).ravel()
+    F_norm = np.sqrt(np.sum(F * F))
+    P = np.sum(F * v)
+    if P > 0.0 and F_norm > 1e-20:
+        v_norm = np.sqrt(np.sum(v * v))
+        v = v * (1.0 - state.alpha) + F * (state.alpha * v_norm / F_norm)
+        if state.n_pos > state.n_min:
+            state.dt = min(state.dt * state.f_inc, state.dt_max)
+            state.alpha = state.alpha * state.f_alpha
+        state.n_pos += 1
+    else:
+        v = np.zeros_like(v)
+        state.dt = state.dt * state.f_dec
+        state.alpha = state.alpha0
+        state.n_pos = 0
+    v = v + F * state.dt
+    v = (v.reshape(-1, 3) * free).ravel()
+    dx, _ = cap_displacement(v * state.dt, step_size)
+    state.velocity = v.reshape(-1, 3)
+    return pos + dx.reshape(-1, 3)
+
+
+_STEPPERS = {"sd": step_sd, "quickmin": step_quickmin, "fire": step_fire}
+
+
+# ====================================================================== #
+#  Coordinates and endpoint checks                                         #
+# ====================================================================== #
+
+
+def unwrap_against(
+    ref: np.ndarray, pos: np.ndarray, lattice: np.ndarray
+) -> tuple[np.ndarray, list[int]]:
+    """Shift *pos* by whole lattice vectors onto the minimum-image path
+    from *ref* (yamatsumi ADR 0001).
+
+    The shift is the rounded fractional difference, per component.  Returns
+    the unwrapped Cartesian positions and the 0-based indices of the atoms
+    that moved.  Atoms that need no shift keep their coordinates bit for
+    bit.
+    """
+    inv = np.linalg.inv(lattice)
+    shift = np.round((pos - ref) @ inv)
+    moved = sorted({int(a) for a in np.nonzero(np.any(shift != 0.0, axis=1))[0]})
+    if not moved:
+        return pos.copy(), []
+    out = pos.copy()
+    out[moved] = pos[moved] - shift[moved] @ lattice
+    return out, moved
+
+
+def check_endpoint_consistency(
+    structures: Sequence[dict], labels: Sequence[str] | None = None
+) -> None:
+    """Raise ValueError unless every structure has the atom count, species
+    order, lattice (1e-4 A per element) and ``fix_atoms`` of the first.
+
+    *structures* are dicts with ``lattice``, ``atom_types`` and optionally
+    ``fix_atoms`` (as returned by ``parse_poscar``).  Same checks as
+    yamatsumi ``check_endpoint_consistency`` (ADR-0062 decision 13).
+    """
+    if labels is None:
+        labels = [f"image {i}" for i in range(len(structures))]
+    ref, ref_label = structures[0], labels[0]
+    ref_types = list(ref["atom_types"])
+    ref_fix = _fix_or_none(ref)
+    for s, label in zip(structures[1:], labels[1:]):
+        types = list(s["atom_types"])
+        if len(types) != len(ref_types):
+            raise ValueError(
+                f"NEB endpoints: atom count mismatch: {ref_label}={len(ref_types)}, "
+                f"{label}={len(types)}."
+            )
+        if types != ref_types:
+            i = next(k for k, (a, b) in enumerate(zip(ref_types, types)) if a != b)
+            raise ValueError(
+                f"NEB endpoints: species order mismatch at atom {i + 1}: "
+                f"{ref_label}={ref_types[i]}, {label}={types[i]}."
+            )
+        diff = np.abs(
+            np.asarray(ref["lattice"], float) - np.asarray(s["lattice"], float)
+        )
+        if np.any(diff > _LATTICE_TOL):
+            r, c = (int(x) for x in np.argwhere(diff > _LATTICE_TOL)[0])
+            raise ValueError(
+                f"NEB endpoints: lattice mismatch at row {r} col {c}: "
+                f"{ref_label}={ref['lattice'][r][c]:.6f}, {label}={s['lattice'][r][c]:.6f} "
+                f"(diff {diff[r][c]:.2e} A > {_LATTICE_TOL} A).  The NEB keeps one cell."
+            )
+        fix = _fix_or_none(s)
+        if (ref_fix is None) != (fix is None):
+            raise ValueError(
+                f"NEB endpoints: Selective Dynamics on only one of {ref_label} / {label}."
+            )
+        if ref_fix is not None and not np.array_equal(ref_fix, fix):
+            atom, comp = (int(x) for x in np.argwhere(ref_fix != fix)[0])
+            raise ValueError(
+                f"NEB endpoints: fix_atoms mismatch at atom {atom + 1}, component "
+                f"{'xyz'[comp]}: {ref_label}={bool(ref_fix[atom, comp])}, "
+                f"{label}={bool(fix[atom, comp])} (True = frozen)."
+            )
+
+
+def _fix_or_none(s: dict) -> np.ndarray | None:
+    """``fix_atoms`` of a structure dict, None when no atom is frozen
+    (parse_poscar gives all-False without Selective Dynamics)."""
+    fix = s.get("fix_atoms")
+    if fix is None:
+        return None
+    fix = np.asarray(fix, dtype=bool)
+    return fix if fix.any() else None
+
+
+# ====================================================================== #
+#  Chain                                                                   #
+# ====================================================================== #
 
 
 class NEBChain:
     """
     Chain of images for the Nudged Elastic Band (NEB) method.
 
-    Manages N_img intermediate images between two fixed endpoint structures,
-    evaluates true forces on each image using make_force_fn(), and returns
-    the CI-NEB force array for use by NEBOptimiser.
+    Holds N_img intermediate images between two fixed endpoint structures,
+    evaluates true forces on each image with the force function, and
+    returns the NEB force of every intermediate image for NEBOptimiser.
 
     Parameters
     ----------
-    images_pos  : list of (N_atoms, 3) arrays, length = N_img + 2
-                  (first = initial, last = final, rest = intermediates).
-    lattice     : (3,3) lattice vectors [A].  Same for all images.
+    images_pos  : list of (N_atoms, 3) Cartesian arrays [A], length
+                  N_img + 2 (first = initial, last = final).
+    lattice     : (3,3) lattice vectors [A], the same for all images.
     atom_types  : list of element symbols, length N_atoms.
     force_fn    : unified force callable from make_force_fn().
     k_spring    : spring constant [eV/A^2].  Default 5.0.
-    climbing    : enable Climbing-Image modification (default True).
+    climbing    : enable the climbing image (default True).
     r_cut       : NeighbourList cutoff [A].  Auto-detected from force_fn.r_cut.
     skin_width  : Verlet skin width [A].
+    fix_atoms   : (N_atoms, 3) bool, True = frozen degree of freedom
+                  (POSCAR Selective Dynamics ``F``).  Frozen components get
+                  no force, no spring force and never move.
 
     Notes
     -----
-    Periodic boundary conditions (PBC) are handled via the minimum-image
-    convention throughout.  The lattice must be the same for all images;
-    variable-cell NEB is not supported.
+    Coordinates are unwrapped (yamatsumi ADR 0001, ADR-0062 decision 8):
+    every image is shifted by whole lattice vectors onto the minimum-image
+    path from the image before it when the chain is built, and is never
+    folded back into the cell afterwards.  Differences between adjacent
+    images are therefore plain differences.  Only the copy handed to the
+    force function is wrapped into the cell.  The lattice is the same for
+    every image; variable-cell NEB is not supported.
     """
 
-    def __init__(self,
-                 images_pos : List[np.ndarray],
-                 lattice    : np.ndarray,
-                 atom_types : list,
-                 force_fn   : Callable,
-                 k_spring   : float = 5.0,
-                 climbing   : bool  = True,
-                 r_cut      : Optional[float] = None,
-                 skin_width : float = 0.5):
+    def __init__(
+        self,
+        images_pos: list[np.ndarray],
+        lattice: np.ndarray,
+        atom_types: list,
+        force_fn: Callable,
+        k_spring: float = 5.0,
+        climbing: bool = True,
+        r_cut: float | None = None,
+        skin_width: float = 0.5,
+        fix_atoms: np.ndarray | None = None,
+    ):
 
         if len(images_pos) < 3:
             raise ValueError(
-                "NEBChain: need at least 3 images (init + 1 intermediate + final).")
+                "NEBChain: need at least 3 images (init + 1 intermediate + final)."
+            )
 
-        self.images     = [p.copy() for p in images_pos]
-        self.lattice    = lattice.copy()
+        self.lattice = np.array(lattice, dtype=float)
         self.atom_types = list(atom_types)
-        self.force_fn   = force_fn
-        self.k_spring   = float(k_spring)
-        self.climbing   = climbing
-        self.N          = len(atom_types)
-        self.n_images   = len(images_pos) - 2   # intermediate images only
+        self.force_fn = force_fn
+        self.k_spring = float(k_spring)
+        self.climbing = bool(climbing)
+        self.N = len(atom_types)
+        self.n_images = len(images_pos) - 2  # intermediate images only
 
-        rc = float(r_cut if r_cut is not None
-                   else getattr(force_fn, 'r_cut', 10.0))
+        if fix_atoms is None:
+            fix = np.zeros((self.N, 3), dtype=bool)
+        else:
+            fix = np.asarray(fix_atoms, dtype=bool)
+            if fix.shape != (self.N, 3):
+                raise ValueError(
+                    f"NEBChain: fix_atoms has shape {fix.shape}, expected ({self.N}, 3)."
+                )
+        self.fix_atoms = fix
+        self.free_mask = (~fix).astype(float)
+
+        # Unwrap every image against the one before it.
+        self.images = [np.array(images_pos[0], dtype=float)]
+        self.unwrapped_atoms: list[tuple[int, list[int]]] = []
+        for k in range(1, len(images_pos)):
+            p, moved = unwrap_against(
+                self.images[-1], np.array(images_pos[k], dtype=float), self.lattice
+            )
+            if moved:
+                self.unwrapped_atoms.append((k, moved))
+            self.images.append(p)
+
+        rc = float(r_cut if r_cut is not None else getattr(force_fn, "r_cut", 10.0))
         self.r_cut = rc
-        self._nls = [neighbour_list_for(force_fn, rc, skin_width)
-                     for _ in range(self.n_images)]
+        self._nls = [
+            neighbour_list_for(force_fn, rc, skin_width) for _ in range(self.n_images)
+        ]
 
-        self.energies    : List[float] = [0.0] * (self.n_images + 2)
-        self.true_forces : List[np.ndarray] = [
-            np.zeros((self.N, 3)) for _ in range(self.n_images)]
-        self._ci_index   : int = -1   # among intermediates (0-indexed)
+        self.energies: list[float] = [0.0] * (self.n_images + 2)
+        self.true_forces: list[np.ndarray] = [
+            np.zeros((self.N, 3)) for _ in range(self.n_images)
+        ]
+        self.endpoint_forces: list[np.ndarray] = [np.zeros((self.N, 3))] * 2
+        self.tangents: list[np.ndarray] = [
+            np.zeros((self.N, 3)) for _ in range(self.n_images)
+        ]
+        self.neb_forces: np.ndarray = np.zeros((self.n_images, self.N, 3))
+        self._ci_index: int = -1  # among intermediates (0-indexed)
+        self.ci_active: bool = False
+        self.tangent_fallbacks: set = set()  # images that used the bisection tangent
 
     # ------------------------------------------------------------------ #
-    #  Factory: linear interpolation with minimum-image convention         #
+    #  Factory: linear interpolation on the minimum-image path             #
     # ------------------------------------------------------------------ #
 
     @classmethod
-    def linear_interpolation(cls,
-                              pos_init  : np.ndarray,
-                              pos_final : np.ndarray,
-                              lattice   : np.ndarray,
-                              atom_types: list,
-                              force_fn  : Callable,
-                              n_images  : int = 7,
-                              **kwargs) -> 'NEBChain':
+    def linear_interpolation(
+        cls,
+        pos_init: np.ndarray,
+        pos_final: np.ndarray,
+        lattice: np.ndarray,
+        atom_types: list,
+        force_fn: Callable,
+        n_images: int = 7,
+        **kwargs,
+    ) -> "NEBChain":
         """
         Build a NEBChain with linearly interpolated intermediate images.
 
-        Minimum-image convention is applied so interpolation always takes
-        the shortest path across periodic boundaries.
+        The final endpoint is first unwrapped against the initial one
+        (whole lattice vectors), so the interpolation follows the
+        minimum-image path and the last segment holds no lattice vector.
 
         Parameters
         ----------
         n_images : number of intermediate images (endpoints excluded).
-        **kwargs : passed to NEBChain.__init__ (k_spring, climbing, r_cut, ...).
+        **kwargs : passed to NEBChain.__init__ (k_spring, climbing, r_cut,
+                   fix_atoms, ...).
         """
-        inv_lat = np.linalg.inv(lattice)
-        ds = (pos_final - pos_init) @ inv_lat   # fractional (N,3)
-        ds -= np.round(ds)                             # min-image wrap
-        d_cart = ds @ lattice                          # Cartesian (N,3)
+        lattice = np.asarray(lattice, dtype=float)
+        pos_init = np.asarray(pos_init, dtype=float)
+        final_u, _ = unwrap_against(
+            pos_init, np.asarray(pos_final, dtype=float), lattice
+        )
+        d_cart = final_u - pos_init
 
         images = [pos_init.copy()]
         for k in range(1, n_images + 1):
             t = k / (n_images + 1)
             images.append(pos_init + t * d_cart)
-        images.append(pos_final.copy())
+        images.append(np.asarray(pos_final, dtype=float).copy())
 
         return cls(images, lattice, atom_types, force_fn, **kwargs)
-
-    # ------------------------------------------------------------------ #
-    #  Minimum-image Cartesian displacement                                #
-    # ------------------------------------------------------------------ #
-
-    def _mic(self, dr: np.ndarray) -> np.ndarray:
-        """Apply minimum-image convention to a Cartesian displacement array."""
-        inv = np.linalg.inv(self.lattice)
-        ds  = dr @ inv
-        ds -= np.round(ds)
-        return ds @ self.lattice
-
-    # ------------------------------------------------------------------ #
-    #  Improved tangent (Henkelman & Jonsson, JCP 113 9901, 2000)         #
-    # ------------------------------------------------------------------ #
-
-    def _tangent(self, k: int) -> np.ndarray:
-        """
-        Improved tangent vector for intermediate image k (0-indexed).
-
-        Avoids kinks at local energy maxima/minima by switching to the
-        uphill-side displacement direction.
-        """
-        pos_m = self.images[k]       # k-th image (0 = initial endpoint)
-        pos_c = self.images[k + 1]   # (k+1)-th = current intermediate
-        pos_p = self.images[k + 2]   # (k+2)-th image
-
-        E_m = self.energies[k]
-        E_c = self.energies[k + 1]
-        E_p = self.energies[k + 2]
-
-        tau_p = self._mic(pos_p - pos_c)
-        tau_m = self._mic(pos_c - pos_m)
-
-        if E_p > E_c > E_m:
-            tau = tau_p
-        elif E_m > E_c > E_p:
-            tau = tau_m
-        else:
-            # Weighted average for local extrema
-            dE_max = max(abs(E_p - E_c), abs(E_m - E_c)) + 1e-30
-            dE_min = min(abs(E_p - E_c), abs(E_m - E_c))
-            if E_p > E_m:
-                tau = tau_p * dE_max + tau_m * dE_min
-            else:
-                tau = tau_p * dE_min + tau_m * dE_max
-
-        norm = np.linalg.norm(tau)
-        return tau / (norm + 1e-30)
 
     # ------------------------------------------------------------------ #
     #  Force evaluation                                                    #
     # ------------------------------------------------------------------ #
 
-    def evaluate(self) -> np.ndarray:
+    def _wrapped(self, pos: np.ndarray) -> np.ndarray:
+        return wrap_positions_into_cell(pos, self.lattice)
+
+    def evaluate(self, ci_active: bool | None = None) -> np.ndarray:
         """
-        Evaluate true forces on all intermediate images and return the
-        CI-NEB force array of shape (n_images, N_atoms, 3).
+        Evaluate true forces on all images and return the NEB force array
+        of shape (n_images, N_atoms, 3).
+
+        Parameters
+        ----------
+        ci_active : whether the highest intermediate image climbs in this
+                    evaluation.  Default: ``self.climbing``.
 
         Steps
         -----
-        1. Evaluate (E, F) for endpoint images (energy only needed).
-        2. Evaluate (E, F) for intermediate images via force_fn.
-        3. Identify climbing image (highest energy among intermediates).
-        4. Build improved tangent that per image.
-        5. Apply NEB projection:
-           - Standard: F_perp(true) + F_spring_parallel
-           - Climbing: F_true - 2(F_true.tau)tau  (no spring, inverted parallel)
+        1. Energies and forces of both endpoints.
+        2. Energies and forces of the intermediate images (MPI-split).
+        3. Highest intermediate image = climbing-image candidate.
+        4. Improved tangent of every image (bisection fallback).
+        5. NEB force: climbing image F - 2(F.tau)tau; others
+           F_perp + k(|dR+| - |dR-|) tau.  Frozen components are zeroed in
+           the true force and again in the NEB force.
         """
-        all_pos = self.images   # length n_images + 2
+        if ci_active is None:
+            ci_active = self.climbing
+        self.ci_active = bool(ci_active and self.climbing)
+        all_pos = self.images  # length n_images + 2
 
-        # Step 1: endpoint energies (forces not needed)
-        e0, _, _ = call_force_fn(self.force_fn, self.lattice, all_pos[0],
-                                 self.atom_types, need_stress=False)
-        en, _, _ = call_force_fn(self.force_fn, self.lattice, all_pos[-1],
-                                 self.atom_types, need_stress=False)
-        self.energies[0]  = float(e0)
+        # Step 1: endpoints (their forces feed the S2 endpoint warning).
+        e0, f0, _ = call_force_fn(
+            self.force_fn,
+            self.lattice,
+            self._wrapped(all_pos[0]),
+            self.atom_types,
+            need_stress=False,
+        )
+        en, fn, _ = call_force_fn(
+            self.force_fn,
+            self.lattice,
+            self._wrapped(all_pos[-1]),
+            self.atom_types,
+            need_stress=False,
+        )
+        self.energies[0] = float(e0)
         self.energies[-1] = float(en)
+        self.endpoint_forces = [
+            np.asarray(f0, float) * self.free_mask,
+            np.asarray(fn, float) * self.free_mask,
+        ]
 
         # Step 2: intermediate images. Each image's force evaluation
-        # depends only on its own current positions (the tangent/spring
-        # coupling to neighbouring images happens afterwards, in Python,
-        # from the already-collected energies/forces), so this is an
-        # ideal coarse-grained MPI split: every rank evaluates only its
-        # own slice of images into zero-initialised buffers, and a single
-        # SUM-allreduce assembles the complete, identically-replicated
-        # result on every rank (each image contributes from exactly one
-        # rank, so summing zeros everywhere else is exact -- not an
-        # approximation).
-        #
-        # Bug-fix note: force_fn's underlying engine potentials ALSO
-        # unconditionally split their own internal pair-list work across
-        # every rank on the same global communicator and Allreduce the
-        # result (see every engine potential's compute()). Without
-        # local_only() here, each rank's force_fn call for its OWN image
-        # would try to Allreduce with every other rank's call for a
-        # DIFFERENT image -- silently mixing together partial force/energy
-        # sums from unrelated images (confirmed via a bit-for-bit
-        # divergence between a 1-rank and a 3-rank run of this exact
-        # pattern, applied to PhononCalculator.compute_ifc, before this
-        # fix: no crash or hang, just silently wrong numbers). local_only()
-        # makes each force_fn call fully local to its own rank, so the
-        # explicit Allreduce below is the ONLY cross-rank communication
-        # for the image loop.
+        # depends only on its own positions (the tangent/spring coupling
+        # comes afterwards, from the collected energies/forces), so every
+        # rank evaluates its own slice of images into zero-initialised
+        # buffers and one SUM-allreduce assembles the replicated result
+        # (each image contributes from exactly one rank).  local_only()
+        # keeps each force_fn call on its own rank: the engines otherwise
+        # Allreduce their internal sums over the global communicator and
+        # would mix partial sums of different images.
         i_start, i_end = _mpi_domain_split(self.n_images)
         local_e = np.zeros(self.n_images)
         local_f = np.zeros((self.n_images, self.N, 3))
         with local_only():
             for k in range(i_start, i_end):
+                pos_w = self._wrapped(all_pos[k + 1])
                 nl = self._nls[k]
-                nl.check_and_rebuild(self.lattice, all_pos[k + 1])
+                nl.check_and_rebuild(self.lattice, pos_w)
                 e, f, _ = call_force_fn(
-                    self.force_fn, self.lattice, all_pos[k + 1], self.atom_types,
-                    need_stress=False, neigh_list=nl)
+                    self.force_fn,
+                    self.lattice,
+                    pos_w,
+                    self.atom_types,
+                    need_stress=False,
+                    neigh_list=nl,
+                )
                 local_e[k] = float(e)
                 local_f[k] = f
 
@@ -241,36 +599,48 @@ class NEBChain:
         all_f = _mpi_allreduce_sum(local_f)
         for k in range(self.n_images):
             self.energies[k + 1] = float(all_e[k])
-            self.true_forces[k]  = all_f[k]
+            self.true_forces[k] = all_f[k] * self.free_mask
 
-        # Step 3: find climbing image (highest energy intermediate)
+        # Step 3: highest intermediate image.
         self._ci_index = int(np.argmax(self.energies[1:-1]))
 
-        # Steps 4-5: build CI-NEB force for each intermediate image
-        neb_forces = []
+        # Steps 4-5.
+        free = self.free_mask.ravel()
+        out = np.zeros((self.n_images, self.N, 3))
         for k in range(self.n_images):
-            tau_n  = self._tangent(k)   # unit tangent (N,3)
-            f_true = self.true_forces[k]
+            dR_plus = (all_pos[k + 2] - all_pos[k + 1]).ravel()
+            dR_minus = (all_pos[k + 1] - all_pos[k]).ravel()
+            e_prev, e_i, e_next = (
+                self.energies[k],
+                self.energies[k + 1],
+                self.energies[k + 2],
+            )
+            tau = tangent_vector(dR_plus, dR_minus, e_prev, e_i, e_next)
+            if e_prev == e_i == e_next:
+                self.tangent_fallbacks.add(k)
+            self.tangents[k] = tau.reshape(self.N, 3)
+            is_ci = self.ci_active and k == self._ci_index
+            f_eff = neb_image_force(
+                self.true_forces[k].ravel(),
+                tau,
+                dR_plus,
+                dR_minus,
+                self.k_spring,
+                is_ci,
+            )
+            # The spring term is geometric, so mask the NEB force again.
+            out[k] = (f_eff * free).reshape(self.N, 3)
+        self.neb_forces = out
+        return out
 
-            if self.climbing and k == self._ci_index:
-                # CI-NEB: invert parallel component, remove spring force
-                f_par_coeff = float(np.dot(f_true.ravel(), tau_n.ravel()))
-                f_ci = f_true - 2.0 * f_par_coeff * tau_n
-                neb_forces.append(f_ci)
-            else:
-                # Standard NEB: perpendicular true + parallel spring
-                f_par_coeff = float(np.dot(f_true.ravel(), tau_n.ravel()))
-                f_perp = f_true - f_par_coeff * tau_n
-
-                r_next = self._mic(all_pos[k + 2] - all_pos[k + 1])
-                r_prev = self._mic(all_pos[k + 1] - all_pos[k])
-                spring_par = self.k_spring * (
-                    float(np.dot(r_next.ravel(), tau_n.ravel())) -
-                    float(np.dot(r_prev.ravel(), tau_n.ravel()))
-                ) * tau_n
-                neb_forces.append(f_perp + spring_par)
-
-        return np.array(neb_forces)   # (n_images, N, 3)
+    def residuals(self) -> tuple[float, float | None]:
+        """(max |F_alpha| of the climbing image's NEB force, max over the
+        other intermediate images or None if there are none), from the last
+        evaluation.  Component maxima (ADR-0062 decision 6)."""
+        comp = [float(np.max(np.abs(f))) if f.size else 0.0 for f in self.neb_forces]
+        ci = self._ci_index
+        others = [c for j, c in enumerate(comp) if j != ci]
+        return comp[ci], (max(others) if others else None)
 
     # ------------------------------------------------------------------ #
     #  Accessors                                                           #
@@ -278,12 +648,13 @@ class NEBChain:
 
     @property
     def climbing_image_index(self) -> int:
-        """0-indexed position of the climbing image among intermediates."""
+        """0-indexed position of the highest intermediate image (the
+        climbing image when ``ci_active``)."""
         return self._ci_index
 
     @property
     def climbing_image_pos(self) -> np.ndarray:
-        """Atomic positions of the current climbing image."""
+        """Atomic positions of the current climbing image (unwrapped)."""
         return self.images[self._ci_index + 1].copy()
 
     @property
@@ -296,36 +667,58 @@ class NEBChain:
         """Reverse barrier Ea' = E_TS - E_final [eV]."""
         return float(self.energies[self._ci_index + 1] - self.energies[-1])
 
-    def reaction_path(self) -> Tuple[np.ndarray, np.ndarray]:
+    def reaction_path(self) -> tuple[np.ndarray, np.ndarray]:
         """
         Return (arc_lengths [A], energies [eV]) along the full path
-        including both endpoint images.
+        including both endpoint images.  The arc length is the cumulative
+        3N-dimensional Cartesian distance between adjacent (unwrapped)
+        images.
         """
         s = [0.0]
         for k in range(1, len(self.images)):
-            dr = self._mic(self.images[k] - self.images[k - 1])
+            dr = self.images[k] - self.images[k - 1]
             s.append(s[-1] + float(np.linalg.norm(dr)))
         return np.array(s), np.array(self.energies)
 
 
+# ====================================================================== #
+#  Optimiser                                                               #
+# ====================================================================== #
+
+
 class NEBOptimiser:
     """
-    FIRE-based optimiser for a NEBChain.
-
-    Applies the FIRE algorithm to the concatenated position/force vector
-    of all intermediate images simultaneously.  The same FIRE constants
-    as GeometryOptimiser are used for consistency.
+    Optimiser for a NEBChain.
 
     Parameters
     ----------
-    chain       : NEBChain instance.
-    fmax        : convergence criterion [eV/A] on max NEB force component.
-    max_steps   : maximum FIRE iterations.
-    dt_start    : initial FIRE time step [fs] (default 0.05).
-    dt_max      : maximum FIRE time step [fs] (default 0.5).
-    output_dir  : directory for neb.log, neb_path.csv, POSCAR_TS, neb_profile.png.
-    verbose     : print progress every ``print_every`` steps.
-    print_every : log interval (default 10).
+    chain         : NEBChain instance.
+    fmax          : tolerance [eV/A] of the climbing image, and of every
+                    image while no image climbs; largest Cartesian
+                    component of the NEB force (yamatsumi ``--force-tol``,
+                    which uses the per-atom norm instead).
+    max_steps     : maximum optimiser steps (yamatsumi ``--max-iter``).
+    dt_start, dt_max : aliases of ``fire_dt0`` / ``fire_dt_max``.
+    output_dir    : directory for neb.log, neb_path.csv, POSCAR_TS,
+                    POSCAR_image_kkk and neb_profile.png.
+    verbose       : print progress every ``print_every`` steps.
+    print_every   : log interval (default 10).
+    fmax_path     : tolerance [eV/A] of the images other than the climbing
+                    image (yamatsumi ``--path-force-tol``); default ``fmax``.
+    optimizer     : ``fire_global`` (one FIRE over the whole chain, the
+                    default), or per image ``fire`` / ``quickmin`` / ``sd``
+                    (yamatsumi ``--optimizer``).
+    step_size     : largest per-atom displacement norm of one step [A]
+                    (yamatsumi ``--step-size``).  Default 0.1.
+    ci_start_step : first step (counted from 0) at which the highest image
+                    climbs; 0 = from the start (yamatsumi
+                    ``--ci-start-iter`` counts from 1).
+    sd_alpha      : SD step per unit force [A^2/eV] (VTST SDALPHA).
+    quickmin_dt   : Quick-Min time step, unit mass (VTST TIMESTEP).
+    fire_dt0, fire_dt_max, fire_n_min, fire_f_inc, fire_f_dec,
+    fire_alpha0, fire_f_alpha : FIRE constants.  dt is dimensionless
+                    (unit mass).  dt0 / dt_max default to 0.05 / 0.5 for
+                    ``fire_global`` and 0.1 / 1.0 for ``fire``.
 
     Examples
     --------
@@ -338,42 +731,122 @@ class NEBOptimiser:
     >>> print(f"Ea = {result['activation_energy']:.3f} eV")
     """
 
-    # FIRE parameters (shared with GeometryOptimiser)
-    _DT_START    = 0.05
-    _DT_MAX      = 0.5
-    _N_MIN       = 5
-    _F_INC       = 1.1
-    _F_DEC       = 0.5
-    _ALPHA_START = 0.1
-    _F_ALPHA     = 0.99
-    _MAX_DISP    = 0.1   # A per step (tighter than single-image FIRE)
+    def __init__(
+        self,
+        chain: NEBChain,
+        fmax: float = 0.05,
+        max_steps: int = 500,
+        dt_start: float | None = None,
+        dt_max: float | None = None,
+        output_dir: str = ".",
+        verbose: bool = True,
+        print_every: int = 10,
+        timing: bool = False,
+        *,
+        fmax_path: float | None = None,
+        optimizer: str = "fire_global",
+        step_size: float = DEFAULT_STEP_SIZE,
+        ci_start_step: int = 0,
+        sd_alpha: float = DEFAULT_SD_ALPHA,
+        quickmin_dt: float = DEFAULT_QUICKMIN_DT,
+        fire_dt0: float | None = None,
+        fire_dt_max: float | None = None,
+        fire_n_min: int = DEFAULT_FIRE_N_MIN,
+        fire_f_inc: float = DEFAULT_FIRE_F_INC,
+        fire_f_dec: float = DEFAULT_FIRE_F_DEC,
+        fire_alpha0: float = DEFAULT_FIRE_ALPHA0,
+        fire_f_alpha: float = DEFAULT_FIRE_F_ALPHA,
+    ):
 
-    def __init__(self,
-                 chain       : NEBChain,
-                 fmax        : float = 0.05,
-                 max_steps   : int   = 500,
-                 dt_start    : Optional[float] = None,
-                 dt_max      : Optional[float] = None,
-                 output_dir  : str   = ".",
-                 verbose     : bool  = True,
-                 print_every : int   = 10,
-                 timing      : bool  = False):
+        opt = str(optimizer).strip().lower()
+        if opt not in OPTIMIZERS:
+            raise ValueError(
+                f"NEBOptimiser: optimizer must be one of {OPTIMIZERS}, got {optimizer!r}"
+            )
+        if fire_dt0 is not None and dt_start is not None and fire_dt0 != dt_start:
+            raise ValueError(
+                "NEBOptimiser: give fire_dt0 or its alias dt_start, not both."
+            )
+        if fire_dt_max is not None and dt_max is not None and fire_dt_max != dt_max:
+            raise ValueError(
+                "NEBOptimiser: give fire_dt_max or its alias dt_max, not both."
+            )
+        if step_size <= 0.0:
+            raise ValueError(
+                f"NEBOptimiser: step_size must be positive, got {step_size}"
+            )
+        if int(ci_start_step) < 0:
+            raise ValueError(
+                f"NEBOptimiser: ci_start_step must be >= 0, got {ci_start_step}"
+            )
 
-        self.chain       = chain
-        self.fmax        = float(fmax)
-        self.max_steps   = int(max_steps)
-        self.dt_start    = float(dt_start or self._DT_START)
-        self.dt_max      = float(dt_max   or self._DT_MAX)
-        self.output_dir  = output_dir
-        self.verbose     = verbose
+        self.chain = chain
+        self.fmax = float(fmax)
+        self.fmax_path = float(fmax if fmax_path is None else fmax_path)
+        self.max_steps = int(max_steps)
+        self.optimizer = opt
+        self.step_size = float(step_size)
+        self.ci_start_step = int(ci_start_step)
+        dt0_def, dtmax_def = DEFAULT_FIRE_DT.get(opt, DEFAULT_FIRE_DT["fire"])
+        dt0 = fire_dt0 if fire_dt0 is not None else dt_start
+        dtm = fire_dt_max if fire_dt_max is not None else dt_max
+        self.fire_dt0 = float(dt0 if dt0 is not None else dt0_def)
+        self.fire_dt_max = float(dtm if dtm is not None else dtmax_def)
+        self.fire_n_min = int(fire_n_min)
+        self.fire_f_inc = float(fire_f_inc)
+        self.fire_f_dec = float(fire_f_dec)
+        self.fire_alpha0 = float(fire_alpha0)
+        self.fire_f_alpha = float(fire_f_alpha)
+        self.sd_alpha = float(sd_alpha)
+        self.quickmin_dt = float(quickmin_dt)
+        # Former attribute names, kept for callers that read them.
+        self.dt_start = self.fire_dt0
+        self.dt_max = self.fire_dt_max
+        self.output_dir = output_dir
+        self.verbose = verbose
         self.print_every = print_every
-        self._tc         = TimingCollector(enabled=timing)
+        self._tc = TimingCollector(enabled=timing)
 
     # ------------------------------------------------------------------ #
+
+    def _ci_on(self, step: int) -> bool:
+        return self.chain.climbing and step >= self.ci_start_step
+
+    def converged(self, ci_active: bool) -> tuple[bool, float, float | None]:
+        """Convergence of the last evaluation (ADR-0062 decisions 6 and 10):
+        the climbing image below ``fmax`` and the others below
+        ``fmax_path``; with no image climbing, every image below ``fmax``."""
+        f_ci, f_path = self.chain.residuals()
+        other_tol = self.fmax_path if ci_active else self.fmax
+        ok = f_ci < self.fmax and (f_path is None or f_path < other_tol)
+        return ok, f_ci, f_path
+
+    def _new_states(self) -> list[ImageOptimiserState]:
+        return [
+            ImageOptimiserState(
+                self.chain.N,
+                dt0=self.fire_dt0,
+                dt_max=self.fire_dt_max,
+                n_min=self.fire_n_min,
+                f_inc=self.fire_f_inc,
+                f_dec=self.fire_f_dec,
+                alpha0=self.fire_alpha0,
+                f_alpha=self.fire_f_alpha,
+                sd_alpha=self.sd_alpha,
+                quickmin_dt=self.quickmin_dt,
+            )
+            for _ in range(self.chain.n_images)
+        ]
 
     def run(self) -> dict:
         """
         Execute the CI-NEB optimisation loop.
+
+        Each step: NEB forces of the current path, convergence check,
+        climbing-image change check, optimiser update (the order of
+        yamatsumi).  When the climbing image moves to another image, the
+        per-image optimisers reset the old and the new climbing image;
+        ``fire_global`` zeroes the whole velocity and restores dt and alpha.
 
         Returns
         -------
@@ -383,153 +856,195 @@ class NEBOptimiser:
         ``n_steps``             int
         ``activation_energy``   float [eV]
         ``reverse_barrier``     float [eV]
-        ``climbing_image_pos``  (N, 3) ndarray
+        ``climbing_image_pos``  (N, 3) ndarray (unwrapped)
         ``climbing_image_index`` int (among intermediates, 0-indexed)
+        ``ci_active``           bool, whether that image was climbing
+        ``max_force_ci``        float [eV/A], max component
+        ``max_force_path``      float or None [eV/A], max component
+        ``optimizer``           str
         ``reaction_path``       (arc_lengths, energies) tuple of 1-D arrays
         ``chain``               NEBChain (updated in-place)
+        ``timing``              dict
         """
         self._tc.start("total")  # timing
         import time as _time
+
         os.makedirs(self.output_dir, exist_ok=True)
-        # Only rank 0 writes the real log file; every other MPI rank
-        # redirects to os.devnull (same convention as the MD classes in
-        # molecular_dynamics.py). Every rank runs an identical FIRE loop
-        # on the now MPI-replicated NEB forces, so without this all ranks
-        # would try to write the same path concurrently.
-        log_path = (os.path.join(self.output_dir, "neb.log")
-                   if _mpi_rank == 0 else os.devnull)
+        # Only rank 0 writes the real log file; every rank runs the same
+        # optimiser on the MPI-replicated NEB forces.
+        log_path = (
+            os.path.join(self.output_dir, "neb.log") if _mpi_rank == 0 else os.devnull
+        )
 
-        chain   = self.chain
-        n_img   = chain.n_images
-        N       = chain.N
-        ndof    = n_img * N * 3
+        chain = self.chain
+        n_img = chain.n_images
+        N = chain.N
+        free = chain.free_mask
+        free_chain = np.broadcast_to(free, (n_img, N, 3))
 
-        dt      = self.dt_start
-        alpha   = self._ALPHA_START
-        n_pos   = 0
-        v       = np.zeros(ndof)
+        # fire_global state
+        dt = self.fire_dt0
+        alpha = self.fire_alpha0
+        n_pos = 0
+        v = np.zeros((n_img, N, 3))
+        # per-image states
+        states = self._new_states()
 
         if self.verbose:
-            print(f"\n  CI-NEB  ({n_img} intermediate images, "
-                  f"k_spring={chain.k_spring:.2f} eV/A^2, "
-                  f"climbing={chain.climbing})")
+            print(
+                f"\n  CI-NEB  ({n_img} intermediate images, "
+                f"k_spring={chain.k_spring:.2f} eV/A^2, climbing={chain.climbing}, "
+                f"ci_start_step={self.ci_start_step}, optimizer={self.optimizer})"
+            )
+            print(
+                f"  tolerances: CI {self.fmax:g}, other images {self.fmax_path:g} eV/A "
+                f"(max |F_alpha|, largest Cartesian component)"
+            )
+            print(
+                f"  step_size {self.step_size:g} A per atom (norm); FIRE dt is "
+                f"dimensionless (unit mass)"
+            )
+            for k, moved in chain.unwrapped_atoms:
+                shown = ", ".join(str(a + 1) for a in moved[:20])
+                more = " ..." if len(moved) > 20 else ""
+                print(
+                    f"  image {k} unwrapped by whole lattice vectors against image "
+                    f"{k - 1} for atoms {shown}{more}"
+                )
 
-        # Initial evaluation
-        neb_f  = chain.evaluate()          # (n_img, N, 3)
+        ci_active = self._ci_on(0)
+        neb_f = chain.evaluate(ci_active)
+        prev_ci = chain._ci_index if ci_active else None
 
-        header = (f"{'Step':>6}  {'Ea(eV)':>10}  "
-                  f"{'Fmax(eV/A)':>12}  {'CI':>4}  "
-                  f"{'dt(fs)':>8}")
+        header = (
+            f"{'Step':>6}  {'Ea(eV)':>10}  {'Fmax_CI(eV/A)':>13}  "
+            f"{'Fmax_path(eV/A)':>15}  {'CI':>4}  {'climb':>5}  {'dt':>8}"
+        )
         if self.verbose:
-            print(f"\n  {header}\n  {'='*len(header)}")
+            print(f"\n  {header}\n  {'=' * len(header)}")
 
-        t0        = _time.perf_counter()
+        t0 = _time.perf_counter()
         converged = False
+        step = -1
+        f_ci = f_path = None
 
-        with open(log_path, 'w') as log:
+        with open(log_path, "w") as log:
+            log.write(
+                "# Fmax_CI / Fmax_path: largest Cartesian component |F_alpha| of the "
+                "NEB force; dt: FIRE time step, unit mass (dimensionless)\n"
+            )
             log.write(header + "\n")
 
             for step in range(self.max_steps):
                 self._tc.start("step")  # timing
-                f_max = float(np.max(np.abs(neb_f)))
-                Ea    = chain.activation_energy
-                ci    = chain._ci_index
-
-                row = (f"{step:6d}  {Ea:10.4f}  "
-                       f"{f_max:12.6f}  {ci:4d}  {dt:8.4f}")
+                ok, f_ci, f_path = self.converged(ci_active)
+                Ea = chain.activation_energy
+                ci = chain._ci_index
+                if self.optimizer == "fire_global":
+                    dt_txt = f"{dt:8.4f}"
+                elif self.optimizer == "fire":
+                    dt_txt = f"{states[ci].dt:8.4f}"
+                else:
+                    dt_txt = f"{'-':>8}"
+                fp_txt = f"{f_path:15.6f}" if f_path is not None else f"{'-':>15}"
+                row = (
+                    f"{step:6d}  {Ea:10.4f}  {f_ci:13.6f}  {fp_txt}  "
+                    f"{ci:4d}  {str(ci_active)[0]:>5}  {dt_txt}"
+                )
                 log.write(row + "\n")
-                # The step timer is stopped on break and at the end of the
-                # body so it covers chain.evaluate(); it used to lap here,
-                # before the evaluation, and the restarted timer was
-                # overwritten by the next start() (see GeometryOptimiser._run_fire).
                 if self.verbose and step % self.print_every == 0:
                     print(f"  {row}")
 
-                if f_max < self.fmax:
+                if ok:
                     if self.verbose:
                         elapsed = _time.perf_counter() - t0
-                        print(f"\n  Converged at step {step}  "
-                              f"({elapsed:.1f} s)")
-                        print(f"  Fmax = {f_max:.4e} eV/A  "
-                              f"Ea = {Ea:.4f} eV  "
-                              f"Ea' = {chain.reverse_barrier:.4f} eV")
+                        print(f"\n  Converged at step {step}  ({elapsed:.1f} s)")
+                        print(
+                            f"  Fmax_CI = {f_ci:.4e} eV/A  Ea = {Ea:.4f} eV  "
+                            f"Ea' = {chain.reverse_barrier:.4f} eV"
+                        )
                     self._tc.stop("step")  # timing
                     converged = True
                     break
 
-                # ---- FIRE (velocity Verlet + direction mixing) ----------
-                F_flat = neb_f.reshape(ndof)
-                P      = float(np.dot(v, F_flat))
-
-                f_norm = np.linalg.norm(F_flat) + 1e-16
-                v_norm = np.linalg.norm(v)
-                v = (1.0 - alpha) * v + alpha * (v_norm / f_norm) * F_flat
-
-                if P > 0.0:
-                    n_pos += 1
-                    # Bug-fix note (S11): the original used `n_pos >=
-                    # self._N_MIN` here, one off from GeometryOptimiser's
-                    # `_run_fire` (`n_pos > self._N_MIN`, matching the
-                    # Bitzek et al. 2006 FIRE reference) -- meaning
-                    # NEBOptimiser started growing dt one step earlier
-                    # than a single-image FIRE relaxation with the same
-                    # _N_MIN. Changed to `>` for consistency between the
-                    # two FIRE implementations in this codebase.
-                    if n_pos > self._N_MIN:
-                        dt    = min(dt * self._F_INC, self.dt_max)
-                        alpha = alpha * self._F_ALPHA
+                next_ci_active = self._ci_on(step + 1)
+                if self.optimizer == "fire_global":
+                    # ---- FIRE over the concatenated chain (velocity Verlet
+                    # with direction mixing).
+                    F_flat = (neb_f * free_chain).ravel()
+                    v_flat = (v * free_chain).ravel()
+                    P = float(np.dot(v_flat, F_flat))
+                    f_norm = np.linalg.norm(F_flat) + 1e-16
+                    v_norm = np.linalg.norm(v_flat)
+                    v_flat = (1.0 - alpha) * v_flat + alpha * (v_norm / f_norm) * F_flat
+                    if P > 0.0:
+                        n_pos += 1
+                        if n_pos > self.fire_n_min:
+                            dt = min(dt * self.fire_f_inc, self.fire_dt_max)
+                            alpha = alpha * self.fire_f_alpha
+                    else:
+                        n_pos = 0
+                        v_flat[:] = 0.0
+                        dt = dt * self.fire_f_dec
+                        alpha = self.fire_alpha0
+                    v_flat += 0.5 * dt * F_flat
+                    dx, _ = cap_displacement(dt * v_flat, self.step_size)
+                    dx3 = dx.reshape(n_img, N, 3) * free_chain
+                    for k in range(n_img):
+                        chain.images[k + 1] = chain.images[k + 1] + dx3[k]
+                    neb_f = chain.evaluate(next_ci_active)
+                    v = v_flat.reshape(n_img, N, 3) + 0.5 * dt * neb_f * free_chain
                 else:
-                    n_pos = 0
-                    v[:]  = 0.0
-                    dt    = dt * self._F_DEC
-                    alpha = self._ALPHA_START
+                    stepper = _STEPPERS[self.optimizer]
+                    for k in range(n_img):
+                        chain.images[k + 1] = stepper(
+                            chain.images[k + 1],
+                            neb_f[k],
+                            free,
+                            states[k],
+                            self.step_size,
+                        )
+                    neb_f = chain.evaluate(next_ci_active)
 
-                v   += 0.5 * dt * F_flat
-                dx   = dt * v   # (ndof,)
-
-                # Clamp displacement
-                max_d = np.max(np.abs(dx))
-                if max_d > self._MAX_DISP:
-                    dx *= self._MAX_DISP / max_d
-
-                # Update image positions
-                dx3 = dx.reshape(n_img, N, 3)
-                inv_lat = np.linalg.inv(chain.lattice)
-                for k in range(n_img):
-                    pos = chain.images[k + 1] + dx3[k]
-                    # Bug-fix note (S20, newly found during the port --
-                    # present identically in the original monolithic
-                    # file): positions were never wrapped back into the
-                    # primary cell after a FIRE step, unlike
-                    # GeometryOptimiser's own position updates (which do
-                    # `frac -= np.floor(frac)`). An atom that drifts
-                    # outside [0, box) during optimisation -- entirely
-                    # normal for a diffusion/hop pathway, the very thing
-                    # NEB is used for -- then made NeighbourList's
-                    # cKDTree(..., boxsize=...) raise ValueError
-                    # ("Some input data are greater than the size of the
-                    # periodic box"), since it requires all coordinates
-                    # strictly within the box. Wrapping here matches the
-                    # convention already used throughout GeometryOptimiser.
-                    frac = pos @ inv_lat
-                    # `frac -= np.floor(frac)` alone maps a tiny negative frac to
-                    # exactly 1.0 in float64, which scipy's cKDTree rejects; see
-                    # wrap_positions_into_cell.
-                    frac -= np.floor(frac)
-                    frac[frac >= 1.0] = 0.0
-                    chain.images[k + 1] = frac @ chain.lattice
-
-                neb_f  = chain.evaluate()
-                F_flat = neb_f.reshape(ndof)
-                v     += 0.5 * dt * F_flat
+                # Climbing-image change (yamatsumi neb_phase): reset.
+                if next_ci_active:
+                    new_ci = chain._ci_index
+                    if prev_ci is not None and new_ci != prev_ci:
+                        if self.optimizer == "fire_global":
+                            v[:] = 0.0
+                            dt, alpha, n_pos = self.fire_dt0, self.fire_alpha0, 0
+                        else:
+                            states[prev_ci].full_reset()
+                            states[new_ci].full_reset()
+                        log.write(
+                            f"# step {step + 1}: climbing image {prev_ci} -> "
+                            f"{new_ci}, optimiser state reset\n"
+                        )
+                    prev_ci = new_ci
+                ci_active = next_ci_active
                 self._tc.stop("step")  # timing (covers chain.evaluate)
 
             log.write(f"\nConverged: {converged}\n")
+            if chain.tangent_fallbacks:
+                log.write(
+                    "# bisection tangent used (equal energies) for images "
+                    + ", ".join(str(k) for k in sorted(chain.tangent_fallbacks))
+                    + "\n"
+                )
 
         # ---- Output -------------------------------------------------------
-        if not converged:
-            print(f"\n  CI-NEB: NOT CONVERGED after {self.max_steps} steps. "
-                  f"Fmax = {f_max:.4e} eV/A")
+        if not converged and self.verbose:
+            print(
+                f"\n  CI-NEB: NOT CONVERGED after {self.max_steps} steps. "
+                f"Fmax_CI = {f_ci:.4e} eV/A"
+                + (f"  Fmax_path = {f_path:.4e} eV/A" if f_path is not None else "")
+            )
+        if chain.tangent_fallbacks and self.verbose:
+            print(
+                "  Note: images "
+                + ", ".join(str(k) for k in sorted(chain.tangent_fallbacks))
+                + " used the bisection tangent (equal energies with both neighbours)."
+            )
 
         s_arr, e_arr = chain.reaction_path()
         if _mpi_rank == 0:
@@ -545,62 +1060,91 @@ class NEBOptimiser:
             self._tc.print_summary(label="NEBOptimiser")
 
         return {
-            "converged"            : converged,
-            "n_steps"              : step + 1,
-            "activation_energy"    : chain.activation_energy,
-            "reverse_barrier"      : chain.reverse_barrier,
-            "climbing_image_pos"   : chain.climbing_image_pos,
-            "climbing_image_index" : chain._ci_index,
-            "reaction_path"        : (s_arr, e_arr),
-            "chain"                : chain,
-            "timing"   : _timing,
+            "converged": converged,
+            "n_steps": step + 1,
+            "activation_energy": chain.activation_energy,
+            "reverse_barrier": chain.reverse_barrier,
+            "climbing_image_pos": chain.climbing_image_pos,
+            "climbing_image_index": chain._ci_index,
+            "ci_active": chain.ci_active,
+            "max_force_ci": f_ci,
+            "max_force_path": f_path,
+            "optimizer": self.optimizer,
+            "reaction_path": (s_arr, e_arr),
+            "chain": chain,
+            "timing": _timing,
         }
 
     # ------------------------------------------------------------------ #
     #  Output helpers                                                      #
     # ------------------------------------------------------------------ #
 
+    def _fix_for_output(self) -> np.ndarray | None:
+        return self.chain.fix_atoms if self.chain.fix_atoms.any() else None
+
     def _save_path(self, s: np.ndarray, e: np.ndarray) -> None:
         path = os.path.join(self.output_dir, "neb_path.csv")
-        with open(path, 'w') as fh:
+        with open(path, "w") as fh:
             fh.write("image,arc_length_Ang,energy_eV,dE_eV\n")
             e0 = e[0]
-            for i, (si, ei) in enumerate(zip(s, e)):
-                fh.write(f"{i},{si:.6f},{ei:.6f},{ei - e0:.6f}\n")
-        print(f"  NEB path   -> {path}")
+            fh.writelines(f"{i},{si:.6f},{ei:.6f},{ei - e0:.6f}\n" for i, (si, ei) in enumerate(zip(s, e)))
+        if self.verbose:
+            print(f"  NEB path   -> {path}")
 
     def _save_ts_poscar(self) -> None:
         chain = self.chain
-        path  = os.path.join(self.output_dir, "POSCAR_TS")
-        write_poscar(path, chain.lattice,
-                     chain.climbing_image_pos, chain.atom_types,
-                     title=(f"Transition state  CI={chain._ci_index}  "
-                               f"Ea={chain.activation_energy:.4f} eV"))
-        print(f"  TS POSCAR  -> {path}")
+        path = os.path.join(self.output_dir, "POSCAR_TS")
+        write_poscar(
+            path,
+            chain.lattice,
+            chain.climbing_image_pos,
+            chain.atom_types,
+            title=(
+                f"Transition state  CI={chain._ci_index}  "
+                f"Ea={chain.activation_energy:.4f} eV"
+            ),
+            fix_atoms=self._fix_for_output(),
+        )
+        if self.verbose:
+            print(f"  TS POSCAR  -> {path}")
 
     def _save_all_images(self) -> None:
-        """Save every intermediate image as POSCAR_image_k."""
+        """Save every intermediate image as POSCAR_image_kkk (unwrapped)."""
         chain = self.chain
         for k in range(chain.n_images):
             p = os.path.join(self.output_dir, f"POSCAR_image_{k:03d}")
-            write_poscar(p, chain.lattice, chain.images[k + 1],
-                         chain.atom_types,
-                         title=(f"NEB image {k}  "
-                                   f"E={chain.energies[k+1]:.6f} eV"))
+            write_poscar(
+                p,
+                chain.lattice,
+                chain.images[k + 1],
+                chain.atom_types,
+                title=(f"NEB image {k}  E={chain.energies[k + 1]:.6f} eV"),
+                fix_atoms=self._fix_for_output(),
+            )
 
     def _plot_path(self, s: np.ndarray, e: np.ndarray) -> None:
         chain = self.chain
-        ci    = chain._ci_index + 1   # index in full image list (incl. endpoints)
+        ci = chain._ci_index + 1  # index in full image list (incl. endpoints)
         fig, ax = plt.subplots(figsize=(7, 4))
         de = e - e[0]
-        ax.plot(s, de, 'o-', color='steelblue', lw=2, ms=6, label='NEB path')
-        ax.plot(s[ci], de[ci], '*', color='crimson', ms=14, zorder=5,
-                label=f'TS  Ea={chain.activation_energy:.3f} eV')
-        ax.axhline(0.0, color='grey', lw=0.8, ls='--')
+        ax.plot(s, de, "o-", color="steelblue", lw=2, ms=6, label="NEB path")
+        ax.plot(
+            s[ci],
+            de[ci],
+            "*",
+            color="crimson",
+            ms=14,
+            zorder=5,
+            label=f"TS  Ea={chain.activation_energy:.3f} eV",
+        )
+        ax.axhline(0.0, color="grey", lw=0.8, ls="--")
         ax.set_xlabel("Arc length [A]")
         ax.set_ylabel("delta_E [eV]")
         ax.set_title("CI-NEB energy profile")
-        ax.legend(); fig.tight_layout()
+        ax.legend()
+        fig.tight_layout()
         path = os.path.join(self.output_dir, "neb_profile.png")
-        fig.savefig(path, dpi=150); plt.close(fig)
-        print(f"  NEB plot   -> {path}")
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        if self.verbose:
+            print(f"  NEB plot   -> {path}")

@@ -170,6 +170,32 @@ the measure of whether a timestep is small enough; it is not the physical
 energy and is not expected to equal it.
 _Avoid_: total energy, Hamiltonian, conserved energy
 
+### Reaction paths (`neb`, ported from yamatsumi, ADR-0062)
+
+**Image**:
+One configuration of the chain. The two endpoints are fixed; "image k"
+in logs and file names counts the intermediate images from 0, and
+`n_images` counts only those.
+_Avoid_: replica, bead
+
+**Climbing image** (CI):
+The highest-energy intermediate image while it climbs: its force along
+the tangent is inverted and it feels no spring. Before `ci_start_step`
+the highest image is a plain image and is only the candidate.
+_Avoid_: TS image, saddle image
+
+**NEB force**:
+The force an image is moved by: the true force without its tangential
+part plus the spring force k (|R+| - |R-|) along the tangent, or the
+inverted force for the climbing image. Frozen components are zero.
+_Avoid_: effective force, projected force
+
+**Path tolerance** (`fmax_path`):
+The convergence threshold of the images other than the climbing image,
+beside `fmax` for the climbing image. Both compare the largest Cartesian
+component of the NEB force, not yamatsumi's per-atom norm.
+_Avoid_: path force tol (yamatsumi's flag name, for its different norm)
+
 ### Fitting
 
 **Structure**:
