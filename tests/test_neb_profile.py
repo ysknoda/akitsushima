@@ -348,6 +348,8 @@ def _write_mb_case(tmp_path, neb_extra, images=False):
             "output_dir": str(tmp_path / "out"),
             "n_images": 5,
             "verbose": False,
+            # each call is a new run in the same output_dir (ADR-0066)
+            "restart": False,
             **neb_extra,
         },
     }

@@ -14,6 +14,7 @@ from ..solvers.neb import check_endpoint_consistency
 from .common import (
     _check_poscar,
     _check_yaml,
+    _checkpoint_setup,
     _print_header,
     _print_output_files,
     _print_results_header,
@@ -47,6 +48,7 @@ _OPTIMISER_KEYS = (
     "ts_radius",
     "ts_delta",
     "zero_mode_tol",
+    "max_walltime",
 )
 
 
@@ -169,7 +171,23 @@ def cmd_neb(args) -> int:
         return 1
 
     t0 = _time.perf_counter()
-    result = opt.run()
+    # Checkpoint and restart (ADR-0031, ADR-0066): an existing checkpoint is
+    # continued unless `restart: false`; a STOP file or max_walltime stops
+    # the run at a step boundary.
+    ck_path, ck_every, ck_meta = _checkpoint_setup(
+        neb_cfg.get("checkpoint", os.path.join(output_dir, "neb_checkpoint.npz")),
+        neb_cfg.get("checkpoint_every", 10),
+        neb_cfg.get("restart", True),
+        pot_cfg,
+        verbose,
+    )
+    try:
+        result = opt.run(
+            checkpoint=ck_path, checkpoint_every=ck_every, checkpoint_meta=ck_meta
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 1
     t_run = _time.perf_counter() - t0
 
     _print_results_header("neb")

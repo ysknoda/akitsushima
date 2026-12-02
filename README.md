@@ -272,6 +272,13 @@
 > `zero_mode_tol` (0.1 meV) in `tsa` and `TransitionStateAnalyser`; the
 > eigenvalue `threshold` is gone (a `tsa.threshold` key is refused).
 >
+> 0.4.0a16 (ADR-0066): `neb` writes `neb_checkpoint.npz` and continues
+> from it (bit for bit, optimiser state included), stops at a step
+> boundary on a `STOP` file or `max_walltime` (exit code 2), and refuses
+> a checkpoint of other settings.  This completes the yamatsumi port
+> (ADR-0062).  Behaviour change: running the same `neb` input twice now
+> continues the first run (set `restart: false` to start afresh).
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -647,6 +654,8 @@ The `neb:` keys correspond to yamatsumi's options (ADR-0062 decision 5):
 | `zero_mode_tol` | `--zero-mode-tol` | \|nu\| at or below this is a zero mode [meV] | 0.1 (yamatsumi 1.0, calibrated on VASP) |
 | `ts_atoms`, `ts_radius` | `--phonon-atoms`, `--phonon-radius` | partial Hessian: 1-based atoms (`"12,15-18"`), plus free atoms within the radius [A] | all free atoms |
 | `ts_delta` | `--phonon-potim` | Hessian displacement [A] | 0.01 (yamatsumi 0.015) |
+| `checkpoint`, `checkpoint_every`, `restart` | `--resume`, `--reset-optimizer` | checkpoint file, interval in steps; an existing checkpoint is continued unless `restart: false` (ADR-0031 convention) | `<output_dir>/neb_checkpoint.npz`, 10, true |
+| `max_walltime` | same | hours; stop at a step boundary before exceeding it | none |
 
 Output (ADR-0064): `neb_result.json` / `neb_result.txt` (convergence,
 barriers, spline maximum, rate, warnings; keys as yamatsumi's
@@ -657,6 +666,16 @@ barriers, spline maximum, rate, warnings; keys as yamatsumi's
 2 stopped unconverged, 3 converged but the TS check failed, 1 error.
 The TS verdict (ADR-0065) is `verified`, `consistent_partial`, `failed`
 or `not_checked`; `ts_modes.csv` lists the climbing image's frequencies.
+
+Stopping and continuing (ADR-0066): a file named `STOP` in `output_dir`,
+or `max_walltime`, stops the run at a step boundary (exit code 2,
+`stop_reason` `stop_file` / `max_walltime`).  Running the same input
+again continues from `neb_checkpoint.npz` -- images, optimiser state and
+climbing image restored, `neb.log` cut back and appended -- and ends bit
+for bit where the uninterrupted run would; raise `max_steps` to continue
+a run that ran out of steps.  A checkpoint of other settings (species,
+`n_images`, endpoints, initial path, potential, `optimizer`, `k_spring`,
+`climbing`) is refused; `restart: false` starts afresh.
 
 ### Elastic constants (ADR-0017)
 

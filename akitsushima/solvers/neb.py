@@ -42,6 +42,13 @@ from ..utils.mpi import _mpi_allreduce_sum, _mpi_domain_split, _mpi_rank, local_
 from ..utils.optional_matplotlib import have_matplotlib, plt
 from ..utils.timing import TimingCollector
 from . import neb_profile as npr
+from ._checkpoint import (
+    check_settings,
+    load_checkpoint,
+    output_sizes,
+    save_checkpoint,
+    truncate_outputs,
+)
 from .tsa import DEFAULT_ZERO_MODE_TOL_MEV, TransitionStateAnalyser, harmonic_prefactor
 
 __all__ = [
@@ -974,6 +981,7 @@ class NEBOptimiser:
         ts_delta: float = 0.01,
         zero_mode_tol: float | None = None,
         masses: np.ndarray | None = None,
+        max_walltime: float | None = None,
     ):
 
         rate_mode = str(rate_estimate).strip().lower()
@@ -1062,6 +1070,19 @@ class NEBOptimiser:
             DEFAULT_ZERO_MODE_TOL_MEV if zero_mode_tol is None else float(zero_mode_tol)
         )
         self.masses = None if masses is None else np.asarray(masses, dtype=float)
+        if max_walltime is not None and max_walltime <= 0.0:
+            raise ValueError(
+                f"NEBOptimiser: max_walltime must be positive, got {max_walltime}"
+            )
+        self.max_walltime = None if max_walltime is None else float(max_walltime)
+        self._stop_reason = "max_steps"
+        # Fingerprint of the path as built (interpolation, perturbation,
+        # explicit images): a checkpoint of another initial path is refused.
+        import hashlib
+
+        self._initial_path_hash = hashlib.sha256(
+            np.ascontiguousarray(np.array(chain.images)).tobytes()
+        ).hexdigest()
         self._tc = TimingCollector(enabled=timing)
 
     # ------------------------------------------------------------------ #
@@ -1095,7 +1116,12 @@ class NEBOptimiser:
             for _ in range(self.chain.n_images)
         ]
 
-    def run(self) -> dict:
+    def run(
+        self,
+        checkpoint: str | None = None,
+        checkpoint_every: int = 10,
+        checkpoint_meta: dict | None = None,
+    ) -> dict:
         """
         Execute the CI-NEB optimisation loop.
 
@@ -1104,6 +1130,25 @@ class NEBOptimiser:
         yamatsumi).  When the climbing image moves to another image, the
         per-image optimisers reset the old and the new climbing image;
         ``fire_global`` zeroes the whole velocity and restores dt and alpha.
+
+        Stopping and resuming (ADR-0066)
+        --------------------------------
+        A file named ``STOP`` in ``output_dir`` (removed when seen), or
+        ``max_walltime`` hours about to be exceeded, stops the run at a
+        step boundary, unconverged (exit code 2).
+
+        ``checkpoint`` : path of an ``.npz``.  Every ``checkpoint_every``
+            steps, and when the run stops or converges, the unwrapped
+            images, the optimiser state (global or per image), the
+            climbing image, the next step and the length of ``neb.log``
+            are written there.  If the file exists when the run starts,
+            the run continues from it: ``neb.log`` is cut back to the
+            checkpoint and appended to, the steps go on, ``max_steps``
+            still bounds the total, and the continued path is the
+            uninterrupted one bit for bit.  Settings that differ from the
+            checkpoint's are refused.
+        ``checkpoint_meta`` : extra items that must match on a restart
+            (the CLI passes a hash of the potential).
 
         Returns
         -------
@@ -1170,8 +1215,23 @@ class NEBOptimiser:
                 )
 
         ci_active = self._ci_on(0)
+        prev_ci = None
+        start_step = 0
+        resumed = None
+        if checkpoint and os.path.isfile(checkpoint):
+            resumed = self._ck_restore(checkpoint, checkpoint_meta, states)
+            start_step = resumed["next_step"]
+            dt, alpha, n_pos = resumed["dt"], resumed["alpha"], resumed["n_pos"]
+            v = resumed["v"]
+            prev_ci = resumed["prev_ci"]
+            ci_active = resumed["ci_active"]
+            if _mpi_rank == 0:
+                truncate_outputs({"log": log_path}, resumed["sizes"])
+            if self.verbose:
+                print(f"  Continuing from {checkpoint} at step {start_step}")
         neb_f = chain.evaluate(ci_active)
-        prev_ci = chain._ci_index if ci_active else None
+        if resumed is None:
+            prev_ci = chain._ci_index if ci_active else None
 
         header = (
             f"{'Step':>6}  {'Ea(eV)':>10}  {'Fmax_CI(eV/A)':>13}  "
@@ -1181,18 +1241,41 @@ class NEBOptimiser:
             print(f"\n  {header}\n  {'=' * len(header)}")
 
         t0 = _time.perf_counter()
+        t_start = _time.monotonic()
+        longest = 0.0
         converged = False
-        step = -1
+        step = start_step - 1
         f_ci = f_path = None
+        self._stop_reason = "max_steps"
 
-        with open(log_path, "w") as log:
-            log.write(
-                "# Fmax_CI / Fmax_path: largest Cartesian component |F_alpha| of the "
-                "NEB force; dt: FIRE time step, unit mass (dimensionless)\n"
-            )
-            log.write(header + "\n")
+        def save(next_step: int, sizes: dict | None = None) -> None:
+            if checkpoint:
+                if sizes is None:
+                    sizes = output_sizes({"log": log})
+                self._ck_save(
+                    checkpoint,
+                    checkpoint_meta,
+                    next_step,
+                    dt,
+                    alpha,
+                    n_pos,
+                    v,
+                    states,
+                    prev_ci,
+                    ci_active,
+                    sizes,
+                )
 
-            for step in range(self.max_steps):
+        with open(log_path, "a" if resumed is not None else "w") as log:
+            if resumed is None:
+                log.write(
+                    "# Fmax_CI / Fmax_path: largest Cartesian component |F_alpha| of "
+                    "the NEB force; dt: FIRE time step, unit mass (dimensionless)\n"
+                )
+                log.write(header + "\n")
+
+            for step in range(start_step, self.max_steps):
+                t_step = _time.monotonic()
                 self._tc.start("step")  # timing
                 ok, f_ci, f_path = self.converged(ci_active)
                 Ea = chain.activation_energy
@@ -1208,6 +1291,9 @@ class NEBOptimiser:
                     f"{step:6d}  {Ea:10.4f}  {f_ci:13.6f}  {fp_txt}  "
                     f"{ci:4d}  {str(ci_active)[0]:>5}  {dt_txt}"
                 )
+                # Log length before this step's row: a converged checkpoint
+                # restarts at this step and writes the row again.
+                row_start = output_sizes({"log": log}) if ok and checkpoint else None
                 log.write(row + "\n")
                 if self.verbose and step % self.print_every == 0:
                     print(f"  {row}")
@@ -1222,6 +1308,8 @@ class NEBOptimiser:
                         )
                     self._tc.stop("step")  # timing
                     converged = True
+                    self._stop_reason = "converged"
+                    save(step, row_start)  # a restart re-checks it, stops at once
                     break
 
                 next_ci_active = self._ci_on(step + 1)
@@ -1281,6 +1369,29 @@ class NEBOptimiser:
                 ci_active = next_ci_active
                 self._tc.stop("step")  # timing (covers chain.evaluate)
 
+                # Step boundary: STOP file / wall time, then the checkpoint.
+                longest = max(longest, _time.monotonic() - t_step)
+                last = step == self.max_steps - 1
+                reason = self._check_stop(t_start, longest, last)
+                if (
+                    reason is not None
+                    or last
+                    or (checkpoint_every > 0 and (step + 1) % checkpoint_every == 0)
+                ):
+                    save(step + 1)
+                if reason is not None:
+                    self._stop_reason = reason
+                    if self.verbose:
+                        print(
+                            f"\n  Stopping after step {step} ({reason}); "
+                            + (
+                                "continue with the checkpoint"
+                                if checkpoint
+                                else "no checkpoint was written"
+                            )
+                        )
+                    break
+
             log.write(f"\nConverged: {converged}\n")
             if chain.tangent_fallbacks:
                 log.write(
@@ -1290,7 +1401,7 @@ class NEBOptimiser:
                 )
 
         # ---- Output -------------------------------------------------------
-        if not converged and step >= 0:
+        if not converged:
             # The last step moved the images and evaluated them again: the
             # residuals and the step number of the record are those of the
             # path as it now stands, not of the check before the move.
@@ -1372,6 +1483,111 @@ class NEBOptimiser:
     #  Output helpers                                                      #
     # ------------------------------------------------------------------ #
 
+    # ------------------------------------------------------------------ #
+    #  Stop and checkpoint (ADR-0066)                                      #
+    # ------------------------------------------------------------------ #
+
+    def _check_stop(self, t_start: float, longest: float, last: bool) -> str | None:
+        """``stop_file`` or ``max_walltime``, decided on rank 0 and shared.
+
+        On the last step the wall time is not checked (the loop ends
+        anyway), but a STOP file is still consumed, so that it cannot stop
+        the next, continued run after one step (yamatsumi)."""
+        import time as _time
+
+        code = 0.0
+        if _mpi_rank == 0:
+            stop = os.path.join(self.output_dir, "STOP")
+            if os.path.exists(stop):
+                os.remove(stop)
+                code = 1.0
+            elif self.max_walltime is not None and not last:
+                if _time.monotonic() - t_start + longest > self.max_walltime * 3600.0:
+                    code = 2.0
+        code = float(np.asarray(_mpi_allreduce_sum(np.array([code])))[0])
+        return {1: "stop_file", 2: "max_walltime"}.get(int(round(code)))
+
+    def _ck_settings(self, extra: dict | None) -> dict:
+        """What a restart must match (ADR-0062 decision 23)."""
+        import hashlib
+
+        chain = self.chain
+        h = hashlib.sha256()
+        for arr in (chain.lattice, chain.images[0], chain.images[-1], chain.fix_atoms):
+            h.update(np.ascontiguousarray(arr).tobytes())
+        settings = {
+            "atom_types": list(chain.atom_types),
+            "n_images": int(chain.n_images),
+            "endpoints": h.hexdigest(),
+            "optimizer": self.optimizer,
+            "k_spring": float(chain.k_spring),
+            "climbing": bool(chain.climbing),
+            "initial_path": self._initial_path_hash,
+        }
+        settings.update(extra or {})
+        return settings
+
+    def _ck_save(
+        self,
+        path,
+        extra,
+        next_step,
+        dt,
+        alpha,
+        n_pos,
+        v,
+        states,
+        prev_ci,
+        ci_active,
+        sizes,
+    ) -> None:
+        chain = self.chain
+        meta = {
+            "format": 1,
+            "next_step": int(next_step),
+            "dt": float(dt),
+            "alpha": float(alpha),
+            "n_pos": int(n_pos),
+            "prev_ci": -1 if prev_ci is None else int(prev_ci),
+            "ci_active": bool(ci_active),
+            "tangent_fallbacks": sorted(int(k) for k in chain.tangent_fallbacks),
+            "sizes": sizes,
+            "settings": self._ck_settings(extra),
+        }
+        arrays = {
+            "images": np.array(chain.images),
+            "v": np.asarray(v),
+            "img_velocity": np.array([s.velocity for s in states]),
+            "img_dt": np.array([s.dt for s in states]),
+            "img_alpha": np.array([s.alpha for s in states]),
+            "img_n_pos": np.array([s.n_pos for s in states]),
+        }
+        save_checkpoint(path, meta, arrays)
+
+    def _ck_restore(self, path, extra, states) -> dict:
+        """Load the checkpoint into the chain and *states*; return the
+        scalars of the run loop."""
+        meta, arr = load_checkpoint(path)
+        check_settings(meta["settings"], self._ck_settings(extra), "NEBOptimiser", path)
+        chain = self.chain
+        chain.images = [p.copy() for p in arr["images"]]
+        for k, s in enumerate(states):
+            s.velocity = arr["img_velocity"][k].copy()
+            s.dt = float(arr["img_dt"][k])
+            s.alpha = float(arr["img_alpha"][k])
+            s.n_pos = int(arr["img_n_pos"][k])
+        chain.tangent_fallbacks = set(meta["tangent_fallbacks"])
+        return {
+            "next_step": int(meta["next_step"]),
+            "dt": float(meta["dt"]),
+            "alpha": float(meta["alpha"]),
+            "n_pos": int(meta["n_pos"]),
+            "v": arr["v"].copy(),
+            "prev_ci": None if meta["prev_ci"] < 0 else int(meta["prev_ci"]),
+            "ci_active": bool(meta["ci_active"]),
+            "sizes": meta["sizes"],
+        }
+
     def _fix_for_output(self) -> np.ndarray | None:
         return self.chain.fix_atoms if self.chain.fix_atoms.any() else None
 
@@ -1385,7 +1601,7 @@ class NEBOptimiser:
         ) + npr.endpoint_force_warnings(endpoint_f, self.fmax, chain.n_images + 1)
         rate = None
         if not converged:
-            ts = npr.not_checked("path not converged (max_steps)")
+            ts = npr.not_checked(f"path not converged ({self._stop_reason})")
         elif not self.verify_ts:
             ts = npr.not_checked("verify_ts: false", on_request=True)
         else:
@@ -1400,7 +1616,7 @@ class NEBOptimiser:
             ci_index=chain._ci_index + 1,
             ci_active=chain.ci_active,
             converged=converged,
-            stop_reason="converged" if converged else "max_steps",
+            stop_reason="converged" if converged else self._stop_reason,
             step=step,
             max_force_ci=f_ci,
             max_force_path=f_path,
