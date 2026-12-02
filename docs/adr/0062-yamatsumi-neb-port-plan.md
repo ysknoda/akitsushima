@@ -1,5 +1,5 @@
 ---
-status: accepted (plan agreed 2026-12-02); S1 done (ADR-0063, 0.4.0a13); S2 done (ADR-0064, 0.4.0a14); S3 done (ADR-0065, 0.4.0a15); S4 not started
+status: accepted (plan agreed 2026-12-02); S1 done (ADR-0063, 0.4.0a13); S2 done (ADR-0064, 0.4.0a14); S3 done (ADR-0065, 0.4.0a15); S4 done (ADR-0066, 0.4.0a16): the port is complete
 ---
 
 # Port of yamatsumi into akitsushima: CI-NEB and transition-state verification

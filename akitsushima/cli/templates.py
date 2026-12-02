@@ -567,6 +567,11 @@ neb:
   ts_delta:    0.01         # A, finite-difference displacement of the Hessian
   # ts_atoms: "1"           # partial Hessian (verdict consistent_partial); 1-based
   # ts_radius: 4.0          # A, add free atoms within this of ts_atoms
+  # checkpoint: ./neb_output/neb_checkpoint.npz   # continued if present (ADR-0066)
+  checkpoint_every: 10      # steps; also written when the run stops or converges
+  restart:     true         # false: delete the checkpoint and start afresh
+  # max_walltime: 23.5      # hours; stop at a step boundary before this
+  # A file named STOP in output_dir stops the run at the next step boundary.
   # temperature: 300        # K
   # attempt_freq: 1.0e13    # Hz (nu)
   # Exit code: 0 converged (TS verified or not checked), 2 unconverged (POSCAR_CI),
