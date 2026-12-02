@@ -34,6 +34,7 @@ from collections.abc import Callable, Sequence
 
 import numpy as np
 
+from ..constants import K_B
 from ..engine.neighborlist import neighbour_list_for, wrap_positions_into_cell
 from ..fitting.force_fn import call_force_fn
 from ..io.poscar import write_poscar
@@ -41,6 +42,7 @@ from ..utils.mpi import _mpi_allreduce_sum, _mpi_domain_split, _mpi_rank, local_
 from ..utils.optional_matplotlib import have_matplotlib, plt
 from ..utils.timing import TimingCollector
 from . import neb_profile as npr
+from .tsa import DEFAULT_ZERO_MODE_TOL_MEV, TransitionStateAnalyser, harmonic_prefactor
 
 __all__ = [
     "ImageOptimiserState",
@@ -65,6 +67,7 @@ def _package_version() -> str:
 
 
 OPTIMIZERS = ("fire_global", "fire", "quickmin", "sd")
+HTST_FMAX_ADVICE = 1e-3  # eV/A; looser saddles bias the HTST prefactor (ADR-0065)
 
 # Defaults (ADR-0062 decision 5).  yamatsumi's values are given where
 # they differ.
@@ -965,19 +968,41 @@ class NEBOptimiser:
         rate_estimate: str = "none",
         temperature: float = 300.0,
         attempt_freq: float = 1e13,
+        verify_ts: bool = True,
+        ts_atoms=None,
+        ts_radius: float | None = None,
+        ts_delta: float = 0.01,
+        zero_mode_tol: float | None = None,
+        masses: np.ndarray | None = None,
     ):
 
         rate_mode = str(rate_estimate).strip().lower()
-        if rate_mode not in ("none", "arrhenius"):
+        if rate_mode not in ("none", "arrhenius", "htst"):
             raise ValueError(
-                f"NEBOptimiser: rate_estimate must be 'none' or 'arrhenius' "
-                f"(htst comes with ADR-0065), got {rate_estimate!r}"
+                "NEBOptimiser: rate_estimate must be 'none', 'arrhenius' or 'htst', "
+                f"got {rate_estimate!r}"
             )
         if rate_mode == "arrhenius" and (temperature <= 0.0 or attempt_freq <= 0.0):
             raise ValueError(
                 "NEBOptimiser: rate_estimate arrhenius needs temperature > 0 and "
                 f"attempt_freq > 0 (got {temperature}, {attempt_freq})"
             )
+        if rate_mode == "htst" and (temperature <= 0.0 or not verify_ts):
+            raise ValueError(
+                "NEBOptimiser: rate_estimate htst needs verify_ts (its saddle "
+                f"frequencies) and temperature > 0 (got {temperature})"
+            )
+        if ts_delta <= 0.0:
+            raise ValueError(f"NEBOptimiser: ts_delta must be positive, got {ts_delta}")
+        # Check ts_atoms / ts_radius now, not after the NEB (yamatsumi does too).
+        TransitionStateAnalyser(
+            chain.lattice,
+            chain.images[0],
+            chain.atom_types,
+            chain.force_fn,
+            masses=masses,
+            fix_atoms=chain.fix_atoms,
+        ).select_atoms(ts_atoms, ts_radius)
         opt = str(optimizer).strip().lower()
         if opt not in OPTIMIZERS:
             raise ValueError(
@@ -1029,6 +1054,14 @@ class NEBOptimiser:
         self.rate_estimate = rate_mode
         self.temperature = float(temperature)
         self.attempt_freq = float(attempt_freq)
+        self.verify_ts = bool(verify_ts)
+        self.ts_atoms = ts_atoms
+        self.ts_radius = ts_radius
+        self.ts_delta = float(ts_delta)
+        self.zero_mode_tol = (
+            DEFAULT_ZERO_MODE_TOL_MEV if zero_mode_tol is None else float(zero_mode_tol)
+        )
+        self.masses = None if masses is None else np.asarray(masses, dtype=float)
         self._tc = TimingCollector(enabled=timing)
 
     # ------------------------------------------------------------------ #
@@ -1292,12 +1325,17 @@ class NEBOptimiser:
             if self.verbose:
                 for w in record["warnings"]:
                     print(f"  WARNING: {w}")
-                if record["rate"]:
-                    r = record["rate"]
+                r = record["rate"]
+                if r and r["model"] == "arrhenius":
                     print(
                         f"  Arrhenius rate estimate: {r['rate_per_s']:.4e} 1/s  "
                         f"(T={r['temperature_K']:.1f} K, nu={r['attempt_freq_Hz']:.2e} Hz; "
                         "order of magnitude only)"
+                    )
+                elif r and r["model"] == "htst":
+                    print(
+                        f"  Harmonic TST rate: {r['rate_per_s']:.4e} 1/s  "
+                        f"(T={r['temperature_K']:.1f} K, nu*={r['prefactor_Hz']:.4e} Hz)"
                     )
                 print(
                     f"  Result     -> {os.path.join(self.output_dir, npr.RESULT_TXT)} "
@@ -1345,10 +1383,14 @@ class NEBOptimiser:
         warnings = npr.intermediate_minimum_warnings(
             chain.energies, self.intermediate_min_tol
         ) + npr.endpoint_force_warnings(endpoint_f, self.fmax, chain.n_images + 1)
-        if converged:
-            ts = npr.not_checked("TS verification comes with ADR-0065 (0.4.0a15)")
-        else:
+        rate = None
+        if not converged:
             ts = npr.not_checked("path not converged (max_steps)")
+        elif not self.verify_ts:
+            ts = npr.not_checked("verify_ts: false", on_request=True)
+        else:
+            ts, rate, extra = self._verify_climbing_image()
+            warnings += extra
         return npr.build_result(
             images=chain.images,
             energies=chain.energies,
@@ -1370,7 +1412,84 @@ class NEBOptimiser:
             rate_estimate=self.rate_estimate,
             temperature=self.temperature,
             attempt_freq=self.attempt_freq,
+            rate=rate,
         )
+
+    def _verify_climbing_image(self) -> tuple[dict, dict | None, list[str]]:
+        """TS verdict of the converged climbing image (ADR-0065) and, for
+        ``rate_estimate: htst``, the Vineyard rate from the initial
+        endpoint's Hessian over the same degrees of freedom."""
+        chain = self.chain
+        ci = chain._ci_index
+        tsa = TransitionStateAnalyser(
+            chain.lattice,
+            chain.climbing_image_pos,
+            chain.atom_types,
+            chain.force_fn,
+            masses=self.masses,
+            fix_atoms=chain.fix_atoms,
+        )
+        tsa.verbose_hessian = self.verbose
+        ts = tsa.verify(
+            tangent=chain.tangents[ci],
+            atoms=self.ts_atoms,
+            radius=self.ts_radius,
+            zero_mode_tol=self.zero_mode_tol,
+            delta=self.ts_delta,
+        )
+        if _mpi_rank == 0:
+            tsa.report(output_dir=self.output_dir)
+        warnings: list[str] = []
+        if ts["verdict"] == "failed":
+            warnings.append(
+                f"TS verification failed: {ts['n_imaginary']} imaginary modes (1 expected) "
+                f"below -{self.zero_mode_tol:g} meV; the climbing image is not a "
+                "first-order saddle."
+            )
+        rate = None
+        if self.rate_estimate == "htst":
+            if self.fmax > HTST_FMAX_ADVICE:
+                # ADR-0065: SW Si vacancy, nu* = 8.12e13 Hz at fmax 0.01
+                # against 7.44e13 converged (1e-3 and below agree to 0.3 %).
+                warnings.append(
+                    f"HTST prefactor from a saddle converged to fmax {self.fmax:g} eV/A: "
+                    "the soft modes at the saddle make nu* sensitive to its geometry "
+                    f"(about 9 % off at 0.01 in SW Si); use fmax <= {HTST_FMAX_ADVICE:g}."
+                )
+            if ts["verdict"] == "failed":
+                warnings.append("HTST rate not computed: the saddle check failed.")
+            else:
+                is_tsa = TransitionStateAnalyser(
+                    chain.lattice,
+                    chain.images[0],
+                    chain.atom_types,
+                    chain.force_fn,
+                    masses=self.masses,
+                    fix_atoms=chain.fix_atoms,
+                )
+                is_tsa.verbose_hessian = self.verbose
+                is_tsa.compute_hessian(delta=self.ts_delta, dofs=tsa._dofs)
+                f_is = is_tsa.analyse_modes(zero_mode_tol=self.zero_mode_tol)[
+                    "frequencies_meV"
+                ]
+                try:
+                    nu, n_is, n_ts = harmonic_prefactor(
+                        f_is, ts["frequencies"], self.zero_mode_tol
+                    )
+                except ValueError as exc:
+                    warnings.append(f"HTST rate not computed: {exc}")
+                else:
+                    ea = chain.activation_energy
+                    rate = dict(
+                        model="htst",
+                        prefactor_Hz=nu,
+                        rate_per_s=float(nu * np.exp(-ea / (K_B * self.temperature))),
+                        temperature_K=self.temperature,
+                        n_modes_is=n_is,
+                        n_modes_ts=n_ts,
+                        partial=bool(ts["partial"]),
+                    )
+        return ts, rate, warnings
 
     def _save_path(self, s: np.ndarray, e: np.ndarray, record: dict) -> None:
         path = os.path.join(self.output_dir, "neb_path.csv")

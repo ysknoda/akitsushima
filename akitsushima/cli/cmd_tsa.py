@@ -46,6 +46,11 @@ def cmd_tsa(args) -> int:
     print(f"  run_irc       : {tsa_cfg.get('run_irc',True)}")
     print(f"  temperature   : {T} K  (for TST rate)")
     print(f"  wigner        : {tsa_cfg.get('wigner',False)}")
+    if "threshold" in tsa_cfg:
+        print("ERROR: tsa.threshold (an eigenvalue cutoff) was replaced by "
+              "tsa.zero_mode_tol in meV (ADR-0065).")
+        return 1
+    zero_mode_tol = tsa_cfg.get("zero_mode_tol", None)
 
     output_dir = tsa_cfg.get("output_dir","./tsa_output")
     os.makedirs(output_dir, exist_ok=True)
@@ -53,20 +58,29 @@ def cmd_tsa(args) -> int:
              if tsa_cfg.get("masses") else None
     t_sections = []
 
+    fix = pos_data.get("fix_atoms")
     tsa = TransitionStateAnalyser(
         lattice=pos_data["lattice"], positions=pos_data["positions"],
-        atom_types=pos_data["atom_types"], force_fn=force_fn, masses=masses)
+        atom_types=pos_data["atom_types"], force_fn=force_fn, masses=masses,
+        fix_atoms=fix if fix is not None and fix.any() else None)
 
+    # Verdict (ADR-0065): Hessian over the free degrees of freedom, or the
+    # ts_atoms / ts_radius subset; imaginary modes counted by zero_mode_tol.
     t0 = _time.perf_counter()
-    mode_result = tsa.analyse_modes(delta=delta,
-                                    mass_weighted=tsa_cfg.get("mass_weighted",True))
+    try:
+        verdict = tsa.verify(atoms=tsa_cfg.get("ts_atoms"),
+                             radius=tsa_cfg.get("ts_radius"),
+                             zero_mode_tol=zero_mode_tol, delta=delta)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 1
+    mode_result = tsa._modes
+    if not tsa_cfg.get("mass_weighted", True):
+        # same Hessian, unit masses (transition vector for the IRC)
+        mode_result = tsa.analyse_modes(delta=delta, mass_weighted=False,
+                                        zero_mode_tol=zero_mode_tol)
     t_sections.append(("Hessian + mode analysis", _time.perf_counter()-t0))
-
-    # Bug-fix note (S11): is_first_order_saddle's threshold argument used
-    # to be silently ignored; it is now exposed here too (optional,
-    # defaults to the solver's own -1e-3 default).
-    is_saddle = tsa.is_first_order_saddle(
-        delta=delta, threshold=tsa_cfg.get("threshold", -1e-3))
+    is_saddle = verdict["n_imaginary"] == 1
 
     irc_result = None
     if tsa_cfg.get("run_irc",True):
@@ -108,12 +122,19 @@ def cmd_tsa(args) -> int:
 
     _print_results_header("tsa")
     print(f"\n[Saddle-point analysis]")
+    print(f"  TS verdict         : {verdict['verdict']}"
+          + (f"  (partial: {verdict['displaced_atoms']} of {verdict['free_atoms']} "
+             "free atoms)" if verdict["partial"] else ""))
     print(f"  First-order saddle : {is_saddle}")
+    print(f"  Zero modes         : {verdict['n_zero_modes']}  "
+          f"(|nu| <= {verdict['zero_mode_tol_meV']:g} meV)")
+    for w in verdict["warnings"]:
+        print(f"  WARNING: {w}")
     # Bug-fix note (S7): the original checked mode_result for
     # "imaginary_freq_cm"/"n_imag", but analyse_modes() actually returns
     # "imag_freq_cm"/"n_negative" -- so these two lines never printed.
     print(f"  Imag. frequency    : {mode_result['imag_freq_cm']:.2f} cm^-1")
-    print(f"  # negative modes   : {mode_result['n_negative']}")
+    print(f"  # imaginary modes  : {mode_result['n_negative']}")
     if k is not None:
         print(f"\n[Reaction rate  (T={T:.0f} K)]")
         print(f"  k (TST)            : {k:.4e} s^-1")

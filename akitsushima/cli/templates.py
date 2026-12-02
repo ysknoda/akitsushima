@@ -561,10 +561,16 @@ neb:
   perturb_images: 0.0       # A, largest per-atom random displacement of the images
   seed:        0            # RNG seed of perturb_images
   intermediate_min_tol: 10  # meV, warn about an intermediate minimum deeper than this
-  rate_estimate: none       # none | arrhenius (k = nu exp(-Ea/kT), order of magnitude)
+  rate_estimate: none       # none | arrhenius (nu exp(-Ea/kT), order of magnitude) | htst (Vineyard)
+  verify_ts:   true         # Hessian of the converged climbing image: verified / failed
+  zero_mode_tol: 0.1        # meV, |nu| <= this is a zero mode (ADR-0065)
+  ts_delta:    0.01         # A, finite-difference displacement of the Hessian
+  # ts_atoms: "1"           # partial Hessian (verdict consistent_partial); 1-based
+  # ts_radius: 4.0          # A, add free atoms within this of ts_atoms
   # temperature: 300        # K
   # attempt_freq: 1.0e13    # Hz (nu)
-  # Exit code: 0 converged, 2 stopped unconverged (writes POSCAR_CI), 1 error.
+  # Exit code: 0 converged (TS verified or not checked), 2 unconverged (POSCAR_CI),
+  # 3 converged but the TS check failed, 1 error.
   # Results: neb_result.json / .txt, neb.dat (VTST layout), neb_path.csv
   verbose:     true
   timing:      false
@@ -937,7 +943,9 @@ tsa:
   output_dir:    ./tsa_output
   delta:         0.01
   mass_weighted: true
-  threshold:     -1.0e-3          # eigenvalue cutoff for is_first_order_saddle
+  zero_mode_tol: 0.1              # meV: |nu| <= this is a zero mode, below -this imaginary
+  # ts_atoms: "12,15-18"          # partial Hessian: 1-based atoms (verdict consistent_partial)
+  # ts_radius: 3.0                # A, add free atoms within this of ts_atoms
   irc_delta:     0.1
   irc_fmax:      0.05
   irc_max_steps: 500

@@ -1187,23 +1187,20 @@ def test_neb_wraps_images_back_into_the_periodic_box(tmp_path):
 
 def test_is_first_order_saddle_uses_passed_threshold():
     """
-    S11 regression: is_first_order_saddle used to accept a `threshold`
-    argument but ignore it entirely, unconditionally returning
-    self._modes["is_ts"] (computed by analyse_modes() with its own
-    hard-coded -1e-3 cutoff). Here the same pre-computed eigenvalues must
-    yield DIFFERENT answers depending on the threshold actually passed --
-    something the old implementation could never do.
+    S11 regression: is_first_order_saddle used to ignore its threshold
+    argument.  Since ADR-0065 the threshold is the zero-mode tolerance in
+    meV (it was an eigenvalue cutoff): the same pre-computed frequencies
+    must give DIFFERENT answers for the tolerance actually passed.
     """
     analyser = TransitionStateAnalyser.__new__(TransitionStateAnalyser)
     analyser._modes = {
-        "eigenvalues": np.array([-0.5, -0.05, 0.1, 0.2, 0.3]),
-        "is_ts": False,   # analyse_modes()'s own -1e-3 cutoff counts both
-                           # -0.5 and -0.05 as negative -> n_negative=2
+        "frequencies_meV": np.array([-50.0, -0.05, 0.05, 10.0, 20.0]),
+        "is_ts": False,
     }
-    # Default-equivalent threshold: two eigenvalues count as negative.
-    assert analyser.is_first_order_saddle(threshold=-1e-3) is False
-    # Looser threshold: only -0.5 counts as negative -> exactly one.
-    assert analyser.is_first_order_saddle(threshold=-0.2) is True
+    # Tight tolerance: -0.05 meV counts as imaginary -> two modes.
+    assert analyser.is_first_order_saddle(zero_mode_tol=0.01) is False
+    # Looser tolerance: -0.05 meV is a zero mode -> exactly one.
+    assert analyser.is_first_order_saddle(zero_mode_tol=0.1) is True
 
 
 def test_tsa_hessian_and_saddle_check_on_synthetic_double_well():
@@ -1227,7 +1224,8 @@ def test_tsa_hessian_and_saddle_check_on_synthetic_double_well():
     )
     modes = analyser.analyse_modes(delta=0.001, mass_weighted=False)
     assert modes["n_negative"] == 1
-    assert analyser.is_first_order_saddle(threshold=-1e-3) is True
+    assert modes["n_zero_modes"] == 2   # y and z are exactly flat
+    assert analyser.is_first_order_saddle() is True
 
     tv = modes["transition_vector"]
     assert abs(abs(tv[0, 0]) - 1.0) < 1e-6, (

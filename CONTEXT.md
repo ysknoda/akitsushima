@@ -196,6 +196,20 @@ beside `fmax` for the climbing image. Both compare the largest Cartesian
 component of the NEB force, not yamatsumi's per-atom norm.
 _Avoid_: path force tol (yamatsumi's flag name, for its different norm)
 
+**TS verdict**:
+The result of the Hessian check of a climbing image: `verified` (exactly
+one imaginary mode over every free degree of freedom),
+`consistent_partial` (exactly one in a partial Hessian: consistent with,
+not proof of, a first-order saddle), `failed`, or `not_checked`.
+_Avoid_: TS confirmed, saddle OK
+
+**Zero mode** (`zero_mode_tol`):
+A mode with |nu| at or below the tolerance (meV), counted neither as
+imaginary nor as real: the three translations of a periodic cell, and
+the rotations of a molecule in a box.  Imaginary means nu below minus
+the tolerance.
+_Avoid_: acoustic mode (that is a branch, not this count)
+
 ### Fitting
 
 **Structure**:
