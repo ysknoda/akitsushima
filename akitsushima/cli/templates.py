@@ -540,13 +540,23 @@ potential:
     R:       2.85
     D:       0.15
 
+# Selective Dynamics in the POSCARs freezes those components (both
+# endpoints must agree).  yamatsumi counterparts: ADR-0062 decision 5.
 neb:
   output_dir:  ./neb_output
-  n_images:    5
-  k_spring:    5.0
+  n_images:    5            # intermediate images (yamatsumi --num-images)
+  k_spring:    5.0          # eV/A^2, F_s = k (|R+| - |R-|) tau
   climbing:    true
-  fmax:        0.05
+  ci_start_step: 0          # first climbing step, from 0 (= yamatsumi --ci-start-iter 1)
+  fmax:        0.05         # eV/A, climbing image; largest component |F_alpha|
+  # fmax_path: 0.05         # eV/A, other images (default fmax)
   max_steps:   500
+  optimizer:   fire_global  # fire_global | fire | quickmin | sd (per image)
+  step_size:   0.1          # A, largest per-atom displacement norm per step
+  # sd_alpha: 0.01          # A^2/eV (sd)
+  # quickmin_dt: 0.1        # unit mass (quickmin)
+  # fire_dt0: 0.05          # unit mass, dimensionless; 0.1 for optimizer: fire
+  # fire_dt_max: 0.5        # 1.0 for optimizer: fire
   verbose:     true
   timing:      false
 """

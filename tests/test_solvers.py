@@ -1155,15 +1155,14 @@ def test_neb_finds_analytic_saddle_on_synthetic_double_well(tmp_path):
 @pytest.mark.slow
 def test_neb_wraps_images_back_into_the_periodic_box(tmp_path):
     """
-    S20 regression: NEBOptimiser.run() never wrapped image positions back
-    into the primary cell after a FIRE step (unlike GeometryOptimiser,
-    which does `frac -= np.floor(frac)`), so an atom drifting outside
-    [0, box) during optimisation -- entirely normal for a diffusion/hop
-    pathway, the very thing NEB is used for -- made NeighbourList's
+    S20 regression: an atom drifting outside [0, box) during optimisation
+    -- normal for a diffusion/hop pathway -- made NeighbourList's
     cKDTree(..., boxsize=...) raise ValueError ("Some input data are
-    greater than the size of the periodic box"). Reproduced here with a
-    real LJ FCC Al supercell and an end-state displaced far enough that
-    the interpolated/relaxed path pushes an atom outside the cell.
+    greater than the size of the periodic box").  Since ADR-0063 the
+    chain keeps unwrapped coordinates and only the copy handed to the
+    force function is wrapped, so the run must still not raise.
+    Reproduced with a real LJ FCC Al supercell and an end-state
+    displaced so that the path pushes an atom outside the cell.
     """
     al = _fcc_al_supercell(n=2)
     lattice, positions, atom_types = al["lattice"], al["positions"], al["atom_types"]
