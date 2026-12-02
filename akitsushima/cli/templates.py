@@ -957,7 +957,8 @@ tsa:
   temperature:   300.0
   wigner:        false
   run_irc:       true
-  E_init:        null              # only used when run_irc is false
+  quantum:       true              # rate: quantum (true) or classical (Vineyard) oscillators
+  # poscar_initial: POSCAR_initial  # relaxed initial state for the rate when run_irc is false
   verbose:       true
 """
 

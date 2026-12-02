@@ -83,11 +83,12 @@ from typing import Optional, Tuple, Union
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
 
-_ESM_HARTREE_TO_EV = 27.2113860459           # 1 Ha = 27.211 eV
-_ESM_BOHR_TO_ANG = 0.529177210903          # 1 bohr = 0.529177 A
-_ESM_E_CHARGE_SI = 1.60217663e-19          # C
-_ESM_EPS0_SI = 8.8541878128e-12          # F/m
-_ESM_EV_PER_E2_ANG = 14.3996455              # e^2/A -> eV  (= 1/(4pi epsilon0) in eV.A/e^2)
+from ...constants import K_E
+
+# e^2/(4 pi eps0) in eV.A: the package's K_E, as Ewald / PPPM use, so the
+# ESM and the other Coulomb methods share one constant (ADR-0067; it was a
+# separate 14.3996455, and unused Hartree / bohr / e / eps0 copies sat here).
+_ESM_EV_PER_E2_ANG = K_E
 
 
 def _trapz_mean(f, dx):

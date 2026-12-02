@@ -81,9 +81,8 @@ def test_signed_frequencies_match_yamatsumi():
     masses = np.repeat([28.0855, 1.008, 72.63], 3)
     _, _, f_mev, f_cm = signed_frequencies(H, masses)
     ref = hessian_frequencies_mev(H, masses)
-    # akitsushima's EV_ANG_TO_AMU_ANG_FS2 uses e = 1.60217663e-19 (9 digits):
-    # ~2e-10 relative from yamatsumi's CODATA conversion.
-    np.testing.assert_allclose(f_mev, ref, rtol=1e-8)
+    # Exact e since ADR-0067 (2e-10 apart before, with a 9-digit e).
+    np.testing.assert_allclose(f_mev, ref, rtol=1e-12)
     np.testing.assert_allclose(
         f_cm, f_mev / 0.123984198, rtol=1e-6
     )  # 1 meV = 8.0655 cm^-1

@@ -201,7 +201,7 @@ def test_neb_and_tsa_examples():
          _ns(lattice=lat, atom_types=types, engine=engine,
              neb_result=ns["result"],
              E_init=ak.make_force_fn(engine)(lat, ini, types)[0]),
-         subs=[("run_irc()", "run_irc(max_steps=20)")])
+         subs=[("run_irc()", "run_irc(fmax=1e-3, max_steps=2000)")])
 
 
 @pytest.mark.slow

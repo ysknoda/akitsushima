@@ -174,10 +174,10 @@ def test_profile_kernels_match_yamatsumi(tmp_path):
     assert (tmp_path / "a.dat").read_text() == (tmp_path / "b.dat").read_text()
 
     for ea, t, nu in ((0.5, 300.0, 1e13), (1.2, 900.0, 3e12)):
-        # akitsushima's K_B (from the rounded EV_PER_JOULE) is 7e-11 below
-        # CODATA's 8.617333262e-5 that yamatsumi uses: 1e-9 relative here.
+        # K_B is exact since ADR-0067; yamatsumi truncates it to
+        # 8.617333262e-5 (1.7e-11 low), which shows as Ea/kT x 1.7e-11.
         assert npr.arrhenius_rate(ea, t, nu) == pytest.approx(
-            kinetics.arrhenius_rate(ea, t, nu), rel=1e-8
+            kinetics.arrhenius_rate(ea, t, nu), rel=5e-10
         )
 
 

@@ -36,7 +36,13 @@ from typing import Callable, List, Optional
 
 import numpy as np
 
-from ..constants import ATOMIC_MASS, EV_ANG3_TO_GPA, EV_ANG_TO_AMU_ANG_FS2, K_B
+from ..constants import (
+    ATOMIC_MASS,
+    ELECTRON_CHARGE,
+    EV_ANG3_TO_GPA,
+    EV_ANG_TO_AMU_ANG_FS2,
+    K_B,
+)
 from ..utils.optional_matplotlib import have_matplotlib, plt
 from .molecular_dynamics import NVTSimulation
 from .phonon import PhononCalculator
@@ -44,7 +50,7 @@ from .phonon import PhononCalculator
 __all__ = ["ThermalConductivityCalculator"]
 
 #  Unit conversion: 1 eV/(A.K.fs) = 1.6022x10^6 W/(m.K)
-_EV_ANG_K_FS_TO_W_MK = (1.60217663e-19) / (1e-10 * 1e-15)   # ~= 1.6022e6
+_EV_ANG_K_FS_TO_W_MK = ELECTRON_CHARGE / (1e-10 * 1e-15)   # = 1.602176634e6 (ADR-0067)
 
 
 class ThermalConductivityCalculator:

@@ -46,6 +46,7 @@ __all__ = [
     "VERIFIED",
     "TransitionStateAnalyser",
     "harmonic_prefactor",
+    "harmonic_tst_rate",
     "parse_atom_list",
 ]
 
@@ -131,6 +132,16 @@ def harmonic_prefactor(
     saddle exactly one, and the saddle one real mode fewer.  Returns
     (nu*, number of IS modes, number of TS modes) in the products.
     """
+    real_is, real_ts = _real_modes(freqs_is_mev, freqs_ts_mev, zero_mode_tol)
+    # nu [Hz] = E [eV] / h; log-sum avoids overflow over thousands of modes.
+    log_ratio = np.sum(np.log(real_is)) - np.sum(np.log(real_ts))
+    nu_star = float(np.exp(log_ratio) * 1.0e-3 / H_PLANCK_EV_S)
+    return nu_star, len(real_is), len(real_ts)
+
+
+def _real_modes(freqs_is_mev, freqs_ts_mev, zero_mode_tol):
+    """Real non-zero hbar*omega [meV] of the initial state and of the
+    saddle, after the checks of :func:`harmonic_prefactor`."""
     f_is = np.asarray(freqs_is_mev, dtype=float)
     f_ts = np.asarray(freqs_ts_mev, dtype=float)
     if np.any(f_is < -zero_mode_tol):
@@ -148,10 +159,61 @@ def harmonic_prefactor(
             f"HTST: {len(real_is)} real modes at the initial state and {len(real_ts)} at "
             "the saddle; they must differ by exactly one (check zero_mode_tol)."
         )
-    # nu [Hz] = E [eV] / h; log-sum avoids overflow over thousands of modes.
-    log_ratio = (np.sum(np.log(real_is)) - np.sum(np.log(real_ts))) / 1.0
-    nu_star = float(np.exp(log_ratio) * 1.0e-3 / H_PLANCK_EV_S)
-    return nu_star, len(real_is), len(real_ts)
+    return real_is, real_ts
+
+
+def _log_q(e_mev: np.ndarray, kT: float, quantum: bool) -> np.ndarray:
+    """ln q of harmonic oscillators of energy hbar*omega [meV] at kT [eV],
+    measured from the bottom of the well: quantum q = 1/(2 sinh(x/2)),
+    classical q = 1/x, with x = hbar*omega / kT."""
+    x = np.asarray(e_mev, dtype=float) * 1.0e-3 / kT
+    if not quantum:
+        return -np.log(x)
+    # 2 sinh(x/2) = exp(x/2) (1 - exp(-x)), stable for small and large x
+    return -(0.5 * x + np.log(-np.expm1(-x)))
+
+
+def harmonic_tst_rate(
+    freqs_is_mev: Sequence[float],
+    freqs_ts_mev: Sequence[float],
+    Ea: float,
+    T: float,
+    zero_mode_tol: float,
+    quantum: bool = True,
+) -> dict:
+    """Harmonic transition-state theory in the Eyring form (ADR-0067):
+
+    .. math::
+
+        k = \\frac{k_B T}{h} \\frac{\\prod' q_{TS}}{\\prod q_{IS}}
+            \\exp\\!\\left(-\\frac{E_a}{k_B T}\\right)
+
+    over the real non-zero modes (the saddle's imaginary mode and the zero
+    modes left out), with quantum (``quantum=True``, zero-point energy
+    included) or classical oscillator partition functions measured from
+    the bottom of each well; *Ea* [eV] is the classical barrier.  The
+    classical form equals the Vineyard rate nu* exp(-Ea/kB T) of
+    :func:`harmonic_prefactor`.  Returns a dict with ``rate_per_s``,
+    ``prefactor_Hz`` (rate x exp(Ea/kB T)), ``zpe_is_eV``, ``zpe_ts_eV``,
+    ``n_modes_is``, ``n_modes_ts`` and ``quantum``.
+    """
+    if T <= 0.0:
+        raise ValueError(f"harmonic_tst_rate: T must be positive (got {T}).")
+    real_is, real_ts = _real_modes(freqs_is_mev, freqs_ts_mev, zero_mode_tol)
+    kT = K_B * T
+    log_ratio = np.sum(_log_q(real_ts, kT, quantum)) - np.sum(
+        _log_q(real_is, kT, quantum)
+    )
+    log_pref = np.log(kT / H_PLANCK_EV_S) + log_ratio
+    return dict(
+        rate_per_s=float(np.exp(log_pref - Ea / kT)),
+        prefactor_Hz=float(np.exp(log_pref)),
+        zpe_is_eV=float(0.5e-3 * np.sum(real_is)),
+        zpe_ts_eV=float(0.5e-3 * np.sum(real_ts)),
+        n_modes_is=len(real_is),
+        n_modes_ts=len(real_ts),
+        quantum=bool(quantum),
+    )
 
 
 class TransitionStateAnalyser:
@@ -171,8 +233,9 @@ class TransitionStateAnalyser:
        ``consistent_partial`` for a partial one.
     4. Follows the transition vector in +/-delta and relaxes with FIRE to
        confirm connectivity to the initial and final states (IRC).
-    5. Computes rate constants: Eyring with Q_TS/Q_IS = 1
-       (:meth:`reaction_rate`) or the harmonic (Vineyard) prefactor
+    5. Computes the harmonic TST rate in the Eyring form with quantum or
+       classical partition functions (:meth:`reaction_rate`,
+       :func:`harmonic_tst_rate`); the classical form is the Vineyard rate
        (:func:`harmonic_prefactor`).
 
     Parameters
@@ -199,7 +262,8 @@ class TransitionStateAnalyser:
     >>> print(analyser.is_first_order_saddle())   # True -> valid TS
     >>> irc = analyser.run_irc()
     >>> pos_A, pos_B = irc['pos_forward'], irc['pos_backward']
-    >>> print(f"k(1000 K) = {analyser.reaction_rate(1000, E_init):.3e} s^-1")
+    >>> k = analyser.reaction_rate(1000, initial_positions=pos_A)   # pos_A relaxed
+    >>> print(f"k(1000 K) = {k:.3e} s^-1")
     """
 
     # verbose flag for compute_hessian
@@ -695,45 +759,84 @@ class TransitionStateAnalyser:
         Ea: float | None = None,
         delta_hess: float = 0.01,
         wigner: bool = False,
+        *,
+        initial_positions: np.ndarray | None = None,
+        zero_mode_tol: float | None = None,
+        quantum: bool = True,
     ) -> float:
         """
-        Eyring rate with the partition-function ratio set to one:
+        Eyring rate with harmonic partition functions (ADR-0067):
 
         .. math::
 
-            k(T) = \\kappa \\frac{k_B T}{h} \\exp\\!\\left(-\\frac{E_a}{k_B T}\\right)
+            k(T) = \\kappa \\frac{k_B T}{h}
+                   \\frac{\\prod' q_{TS}}{\\prod q_{IS}}
+                   \\exp\\!\\left(-\\frac{E_a}{k_B T}\\right)
 
-        This is **not** the harmonic TST rate: Q_TS/Q_IS = 1 is assumed,
-        since this class holds only the saddle.  The harmonic (Vineyard)
-        prefactor needs the initial state's frequencies too; see
-        :func:`harmonic_prefactor` and ``neb``'s ``rate_estimate: htst``
-        (ADR-0065).
+        q = 1/(2 sinh(h nu / 2 k_B T)) per real mode (``quantum=True``,
+        zero-point energies included) or k_B T / h nu (classical, which is
+        the Vineyard rate of ``neb``'s ``rate_estimate: htst``); the
+        saddle's imaginary mode and the zero modes are left out.  The
+        initial state's Hessian is computed at *initial_positions* over the
+        same degrees of freedom as the saddle's.  Until 0.4.0a16 this
+        method set Q_TS/Q_IS = 1.
 
         Parameters
         ----------
         T       : temperature [K].
-        E_init  : energy of the initial (stable) state [eV].
-                  If None, Ea must be supplied directly.
-        Ea      : activation energy [eV].  Overrides E_init-based calculation.
-        delta_hess : finite-difference delta for Hessian if not yet computed [A].
-        wigner  : apply first-order Wigner quantum tunnelling correction
-                  (default False).
+        E_init  : energy of the initial state [eV]; default: evaluated at
+                  *initial_positions*.
+        Ea      : activation energy [eV]; overrides E_init.
+        delta_hess : finite-difference delta of both Hessians [A].
+        wigner  : first-order Wigner tunnelling factor
+                  kappa = 1 + (h nu_imag / k_B T)^2 / 24 (default False).
+        initial_positions : (N, 3) relaxed initial state (required).
+        zero_mode_tol : zero-mode tolerance [meV] (default 0.1).
+        quantum : quantum (True) or classical (False) oscillators.
 
         Returns
         -------
-        k : float [s^-1]
+        k : float [s^-1]; the details are in ``self.last_rate``.
         """
+        if initial_positions is None:
+            raise ValueError(
+                "reaction_rate: the partition-function ratio needs the initial state; "
+                "pass initial_positions= (a relaxed minimum, e.g. an IRC end).  "
+                "Q_TS/Q_IS = 1 is no longer assumed (ADR-0067)."
+            )
+        tol = (
+            DEFAULT_ZERO_MODE_TOL_MEV if zero_mode_tol is None else float(zero_mode_tol)
+        )
         if self._modes is None:
-            self.analyse_modes(delta=delta_hess)
+            self.analyse_modes(delta=delta_hess, zero_mode_tol=tol)
+
+        init = TransitionStateAnalyser(
+            self.lattice,
+            initial_positions,
+            self.atom_types,
+            self.force_fn,
+            masses=self.masses,
+            fix_atoms=getattr(self, "fix_atoms", None),
+        )
+        init.verbose_hessian = self.verbose_hessian
+        init.compute_hessian(delta=delta_hess, dofs=self._dofs)
+        f_is = init.analyse_modes(zero_mode_tol=tol)["frequencies_meV"]
+        f_ts = self._modes["frequencies_meV"]
 
         if Ea is None:
-            if E_init is None:
-                raise ValueError("reaction_rate: supply either Ea= or E_init=.")
             E_ts, _, _ = self.force_fn(
                 self.lattice,
                 wrap_positions_into_cell(self.positions, self.lattice),
                 self.atom_types,
             )
+            if E_init is None:
+                E_init, _, _ = self.force_fn(
+                    self.lattice,
+                    wrap_positions_into_cell(
+                        np.asarray(initial_positions, float), self.lattice
+                    ),
+                    self.atom_types,
+                )
             Ea = float(E_ts) - float(E_init)
 
         if Ea < 0.0:
@@ -744,27 +847,32 @@ class TransitionStateAnalyser:
             )
 
         kT = K_B * T  # eV
-        h = H_PLANCK_EV_S  # eV.s
-        q_ts_q_is = 1.0  # stated approximation, see the docstring
-
-        freqs_cm = self._modes["frequencies_cm"]  # [cm^-1], signed
-        c_cm_s = 2.99792458e10  # cm/s
-        hc_eV = H_PLANCK_EV_S * c_cm_s  # eV.cm
-
-        k_base = (kT / h) * q_ts_q_is * np.exp(-Ea / kT)
+        rate = harmonic_tst_rate(f_is, f_ts, Ea, T, tol, quantum=quantum)
+        classical = harmonic_tst_rate(f_is, f_ts, Ea, T, tol, quantum=False)
 
         kappa = 1.0
-        if wigner and abs(freqs_cm[0]) > 10.0:
-            nu_imag_eV = abs(freqs_cm[0]) * hc_eV
+        nu_imag_eV = abs(f_ts[0]) * 1.0e-3
+        if wigner:
             kappa = 1.0 + (1.0 / 24.0) * (nu_imag_eV / kT) ** 2
+        k_tst = kappa * rate["rate_per_s"]
 
-        k_tst = kappa * k_base
-
-        print(
-            f"  Eyring rate (Q_TS/Q_IS = 1)  T={T:.0f} K  Ea={Ea:.4f} eV  "
-            f"k(T) = {k_tst:.4e} s^-1"
-            + (f"  (kappa_Wigner={kappa:.4f})" if wigner else "")
+        self.last_rate = dict(
+            rate,
+            Ea_eV=float(Ea),
+            temperature_K=float(T),
+            kappa_wigner=float(kappa),
+            rate_with_kappa=float(k_tst),
+            classical_rate_per_s=classical["rate_per_s"],
+            vineyard_prefactor_Hz=classical["prefactor_Hz"],
         )
+        if self.verbose_hessian and _mpi_rank == 0:
+            print(
+                f"  Harmonic TST ({'quantum' if quantum else 'classical'} oscillators)  "
+                f"T={T:.0f} K  Ea={Ea:.4f} eV  k(T) = {k_tst:.4e} s^-1"
+                + (f"  (kappa_Wigner={kappa:.4f})" if wigner else "")
+                + f"\n  classical limit (Vineyard): nu* = {classical['prefactor_Hz']:.4e} Hz, "
+                f"k = {classical['rate_per_s']:.4e} s^-1"
+            )
         return float(k_tst)
 
     # ------------------------------------------------------------------ #
