@@ -222,7 +222,9 @@ def test_converged_run_writes_result_files(tmp_path):
     assert rec["ci_index"] == res["climbing_image_index"] + 1
     assert rec["convergence"]["force_definition"] == "max_component"
     assert rec["convergence"]["max_force_ci"] < 1e-5
-    assert rec["ts_verification"]["verdict"] == "not_checked"
+    # Since ADR-0065 a converged run is verified: on Muller-Brown the
+    # frozen z leaves (x, y), with one imaginary mode.
+    assert rec["ts_verification"]["verdict"] == "verified"
     # F.tau vanishes at the converged climbing image; the spline maximum
     # sits on it.
     ci = rec["ci_index"]
@@ -277,8 +279,10 @@ def test_rate_settings_are_checked():
     chain = NEBChain.from_endpoints(
         a, b, lat, ["X"], mb_force_fn, n_images=3, r_cut=1.0, fix_atoms=fix
     )
-    with pytest.raises(ValueError, match="htst"):
-        NEBOptimiser(chain, rate_estimate="htst")
+    with pytest.raises(ValueError, match="htst needs verify_ts"):
+        NEBOptimiser(chain, rate_estimate="htst", verify_ts=False)
+    with pytest.raises(ValueError, match="rate_estimate must be"):
+        NEBOptimiser(chain, rate_estimate="eyring")
     with pytest.raises(ValueError, match="temperature"):
         NEBOptimiser(chain, rate_estimate="arrhenius", temperature=0.0)
     with pytest.raises(ValueError, match="interpolation"):

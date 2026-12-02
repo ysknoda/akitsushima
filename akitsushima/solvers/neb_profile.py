@@ -152,7 +152,10 @@ def write_neb_dat(
     """neb.dat in the VTST nebbarrier.pl layout (no header).  The last
     column, yamatsumi's image directory name, is the image index here."""
     with open(path, "w") as fh:
-        fh.writelines(f"{i:3d} {si:12.6f} {ei:12.6f} {fi:12.6f} {i:3d}\n" for i, (si, ei, fi) in enumerate(zip(s, e_rel, f_along)))
+        fh.writelines(
+            f"{i:3d} {si:12.6f} {ei:12.6f} {fi:12.6f} {i:3d}\n"
+            for i, (si, ei, fi) in enumerate(zip(s, e_rel, f_along))
+        )
 
 
 # ---------------------------------------------------------------------- #
@@ -258,9 +261,12 @@ def build_result(
     rate_estimate: str = "none",
     temperature: float = 300.0,
     attempt_freq: float = 1e13,
+    rate: dict | None = None,
 ) -> dict:
     """The record written to neb_result.json / .txt.  *ci_index* counts
-    the full chain (0 = initial endpoint), as yamatsumi's."""
+    the full chain (0 = initial endpoint), as yamatsumi's.  *rate* is a
+    precomputed rate entry (HTST, ADR-0065); otherwise ``arrhenius`` is
+    computed here."""
     energies = [float(e) for e in energies]
     fwd, bwd = compute_barriers(energies, ci_index)
     s = path_coordinates(images)
@@ -280,8 +286,7 @@ def build_result(
             spline_max is not None and abs(spline_max - fwd) > SPLINE_REPORT_TOL_EV
         ),
     )
-    rate = None
-    if rate_estimate == "arrhenius":
+    if rate is None and rate_estimate == "arrhenius":
         rate = dict(
             model="arrhenius",
             rate_per_s=arrhenius_rate(fwd, temperature, attempt_freq),
@@ -375,6 +380,14 @@ def format_result_text(r: dict) -> str:
             f"(T={rate['temperature_K']:.1f} K, nu={rate['attempt_freq_Hz']:.3e} Hz, "
             "order-of-magnitude only, not rigorous TST)"
         )
+    if rate and rate.get("model") == "htst":
+        out.append(
+            f"Harmonic TST rate (Vineyard) : {rate['rate_per_s']:.6e} 1/s  "
+            f"(T={rate['temperature_K']:.1f} K, nu*={rate['prefactor_Hz']:.4e} Hz, "
+            f"{rate['n_modes_is']} / {rate['n_modes_ts']} modes"
+            + (", partial Hessian" if rate.get("partial") else "")
+            + ")"
+        )
     out.append("")
     out.append("Energy profile along reaction path:")
     for row in r["images"]:
@@ -391,7 +404,32 @@ def format_result_text(r: dict) -> str:
     out.append("")
     if ts.get("verification_skipped"):
         out.append(f"Transition-state verification: SKIPPED ({ts.get('skip_reason')})")
+        out.append(f"  TS verdict                  : {ts['verdict']}")
+        return "\n".join(out) + "\n"
+    tol = ts["zero_mode_tol_meV"]
+    out.append(
+        f"Transition-state verification (finite-difference Hessian, "
+        f"delta {ts['hessian_delta_A']:g} A):"
+    )
     out.append(f"  TS verdict                  : {ts['verdict']}")
+    out.append(
+        f"  Displaced atoms             : {ts['displaced_atoms']} of "
+        f"{ts['free_atoms']} free"
+        + ("  (partial Hessian)" if ts.get("partial") else "")
+    )
+    out.append(f"  Imaginary frequencies found : {ts['n_imaginary']}")
+    out.append(f"  Zero modes (|nu| <= {tol:g} meV): {ts['n_zero_modes']}")
+    out.append(
+        f"  Lowest frequency            : {ts['imag_freq_meV']:.4f} meV "
+        f"({ts['imag_freq_cm']:.2f} cm^-1)"
+    )
+    al = ts.get("eigenvector_tangent_alignment")
+    out.append(
+        "  Eigenvector-tangent alignment: "
+        + ("n/a" if al is None else f"{al:.4f}  (1.0 = along the NEB tangent)")
+    )
+    for w in ts.get("warnings") or []:
+        out.append(f"  - {w}")
     return "\n".join(out) + "\n"
 
 

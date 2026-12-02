@@ -18,6 +18,7 @@ from .common import (
     _print_output_files,
     _print_results_header,
     _print_timing_summary,
+    _resolve_masses,
 )
 
 __all__ = ["cmd_neb"]
@@ -41,6 +42,11 @@ _OPTIMISER_KEYS = (
     "rate_estimate",
     "temperature",
     "attempt_freq",
+    "verify_ts",
+    "ts_atoms",
+    "ts_radius",
+    "ts_delta",
+    "zero_mode_tol",
 )
 
 
@@ -151,6 +157,11 @@ def cmd_neb(args) -> int:
             output_dir=output_dir,
             verbose=verbose,
             timing=True,
+            masses=(
+                _resolve_masses(neb_cfg, chain.atom_types)
+                if neb_cfg.get("masses")
+                else None
+            ),
             **opt_kwargs,
         )
     except ValueError as exc:
@@ -185,11 +196,41 @@ def cmd_neb(args) -> int:
             + (f"   Fmax_path : {f_path:.4e} eV/A" if f_path is not None else "")
         )
 
-    if result.get("rate"):
-        r = result["rate"]
+    ts = result.get("ts_verification", {})
+    print("\n[TS verification]")
+    print(
+        f"  verdict   : {ts.get('verdict')}"
+        + (f"  ({ts.get('skip_reason')})" if ts.get("verification_skipped") else "")
+    )
+    if not ts.get("verification_skipped"):
+        print(
+            f"  imaginary : {ts['n_imaginary']}   zero modes: {ts['n_zero_modes']} "
+            f"(|nu| <= {ts['zero_mode_tol_meV']:g} meV)"
+        )
+        print(
+            f"  lowest nu : {ts['imag_freq_meV']:.4f} meV ({ts['imag_freq_cm']:.2f} cm^-1)"
+        )
+        if ts.get("eigenvector_tangent_alignment") is not None:
+            print(
+                f"  alignment : {ts['eigenvector_tangent_alignment']:.4f} "
+                "(lowest mode . NEB tangent)"
+            )
+        if ts.get("partial"):
+            print(
+                f"  partial Hessian: {ts['displaced_atoms']} of {ts['free_atoms']} "
+                "free atoms displaced"
+            )
+    r = result.get("rate")
+    if r and r["model"] == "arrhenius":
         print(
             f"  k_Arrh    : {r['rate_per_s']:.4e} 1/s  (T={r['temperature_K']:g} K, "
             f"nu={r['attempt_freq_Hz']:.2e} Hz; order of magnitude only)"
+        )
+    elif r and r["model"] == "htst":
+        print(
+            f"  k_HTST    : {r['rate_per_s']:.4e} 1/s  (T={r['temperature_K']:g} K, "
+            f"nu*={r['prefactor_Hz']:.4e} Hz, Vineyard"
+            + (", partial Hessian)" if r.get("partial") else ")")
         )
     for w in result.get("warnings", []):
         print(f"  WARNING: {w}")
@@ -198,5 +239,6 @@ def cmd_neb(args) -> int:
     _print_timing_summary(
         [(f"NEB optimisation ({result.get('n_steps', '?')} steps)", t_run)], t_run
     )
-    # 0 converged, 2 stopped unconverged (3, TS check failed, from ADR-0065).
+    # 0 converged (TS check passed or off), 2 stopped unconverged,
+    # 3 converged but the TS check failed (yamatsumi ADR 0015).
     return int(result["exit_code"])

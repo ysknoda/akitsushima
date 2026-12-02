@@ -262,6 +262,16 @@
 > 2 and writes `POSCAR_CI` instead of `POSCAR_TS` (a stale `POSCAR_TS` is
 > removed).
 >
+> 0.4.0a15 (ADR-0065): a converged `neb` checks its climbing image with
+> a finite-difference Hessian (`verify_ts: true`): `verified` (one
+> imaginary mode), `consistent_partial` (one, in a partial Hessian of
+> `ts_atoms` / `ts_radius`) or `failed` (exit code 3), with the alignment
+> of the unstable mode with the NEB tangent.  `rate_estimate: htst` gives
+> the harmonic (Vineyard) rate from the initial and saddle frequencies.
+> **Breaking**: imaginary modes are counted by frequency against
+> `zero_mode_tol` (0.1 meV) in `tsa` and `TransitionStateAnalyser`; the
+> eigenvalue `threshold` is gone (a `tsa.threshold` key is refused).
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -431,7 +441,7 @@ O(dz^2 q^2): ~20 meV per +-1 ion at dz = 0.125 A, 1.3 at dz = 0.031 A.
 ### Post-processing
 
 - **CI-NEB** — Climbing-image nudged elastic band: improved tangent, global or per-image FIRE / Quick-Min / SD, frozen atoms, separate climbing-image and path tolerances (ported from yamatsumi, ADR-0062)
-- **`TransitionStateAnalyser`** — Hessian, IRC, saddle-point verification, TST reaction rate
+- **`TransitionStateAnalyser`** — Hessian (full or partial), TS verdict with zero-mode tolerance and tangent alignment (ADR-0065), IRC, Eyring and harmonic (Vineyard) rates
 - **`PhononCalculator`** — Finite-displacement force constants, band structure, DOS, Debye temperature, `thermal_properties` (F, U, S, C_v, Theta_D(T); ADR-0018), `two_phonon_dos` and `thermal_displacements` (U_ij; ADR-0061)
 - **`ThermalConductivityCalculator`** — Green-Kubo MD + Slack-Debye estimate
 - **`ElasticConstantsCalculator`, `elastic_moduli`** — elastic tensor and polycrystalline moduli (ADR-0017)
@@ -632,7 +642,11 @@ The `neb:` keys correspond to yamatsumi's options (ADR-0062 decision 5):
 | `interpolation` | `--path-interpolation` | initial path: `linear` or `idpp` (each image relaxed towards interpolated pair distances) | `linear` |
 | `perturb_images`, `seed` | same | largest per-atom random displacement of the images [A]; RNG seed | 0.0, 0 |
 | `intermediate_min_tol` | same | warn about an image this far below both neighbours [meV] | 10 |
-| `rate_estimate`, `temperature`, `attempt_freq` | same | `none` or `arrhenius`: k = nu exp(-Ea / kB T), an order-of-magnitude estimate [K, Hz] | `none`, 300, 1e13 |
+| `rate_estimate`, `temperature`, `attempt_freq` | same | `none`, `arrhenius` (k = nu exp(-Ea / kB T), order of magnitude) or `htst` (harmonic TST, nu* from the frequencies; converge to `fmax` <= 1e-3) [K, Hz] | `none`, 300, 1e13 |
+| `verify_ts` | `--skip-ts-verification` (inverse) | Hessian check of the converged climbing image | true |
+| `zero_mode_tol` | `--zero-mode-tol` | \|nu\| at or below this is a zero mode [meV] | 0.1 (yamatsumi 1.0, calibrated on VASP) |
+| `ts_atoms`, `ts_radius` | `--phonon-atoms`, `--phonon-radius` | partial Hessian: 1-based atoms (`"12,15-18"`), plus free atoms within the radius [A] | all free atoms |
+| `ts_delta` | `--phonon-potim` | Hessian displacement [A] | 0.01 (yamatsumi 0.015) |
 
 Output (ADR-0064): `neb_result.json` / `neb_result.txt` (convergence,
 barriers, spline maximum, rate, warnings; keys as yamatsumi's
@@ -640,7 +654,9 @@ barriers, spline maximum, rate, warnings; keys as yamatsumi's
 `neb.dat` (VTST nebbarrier.pl columns: image, s, dE, F.tau, image),
 `neb_path.csv`, `POSCAR_TS` (converged) or `POSCAR_CI` (not converged),
 `POSCAR_image_kkk` and `neb_profile.png`.  Exit code: 0 converged,
-2 stopped unconverged, 1 error.
+2 stopped unconverged, 3 converged but the TS check failed, 1 error.
+The TS verdict (ADR-0065) is `verified`, `consistent_partial`, `failed`
+or `not_checked`; `ts_modes.csv` lists the climbing image's frequencies.
 
 ### Elastic constants (ADR-0017)
 
