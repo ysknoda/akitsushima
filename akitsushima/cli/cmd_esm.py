@@ -40,8 +40,8 @@ def cmd_esm(args) -> int:
     print(f"\n[Settings]")
     print(f"  BC            : {esm_cfg.get('bc','bc1')}")
     print(f"  sigma         : {esm_cfg.get('sigma',0.5)} A")
-    print(f"  n_grid_xy     : {esm_cfg.get('n_grid_xy',64)}")
-    print(f"  n_grid_z      : {esm_cfg.get('n_grid_z',256)}")
+    print(f"  n_grid_xy     : {esm_cfg.get('n_grid_xy','auto')}")
+    print(f"  n_grid_z      : {esm_cfg.get('n_grid_z','auto')}")
     print(f"  E_field       : {esm_cfg.get('external_field',0.0)} V/A")
 
     output_dir = esm_cfg.get("output_dir","./esm_output")
@@ -69,8 +69,9 @@ def cmd_esm(args) -> int:
         lattice=pos_data["lattice"], positions=pos_data["positions"],
         atom_types=pos_data["atom_types"], charges=charges,
         bc=esm_cfg.get("bc","bc1"), sigma=esm_cfg.get("sigma",0.5),
-        n_grid_xy=esm_cfg.get("n_grid_xy",64), n_grid_z=esm_cfg.get("n_grid_z",256),
+        n_grid_xy=esm_cfg.get("n_grid_xy","auto"), n_grid_z=esm_cfg.get("n_grid_z","auto"),
         external_field=esm_cfg.get("external_field",0.0), r_cut=esm_cfg.get("r_cut",15.0))
+    print(f"  Grid          : {esm.grid_summary()}")
 
     lattice, positions, atom_types = (pos_data["lattice"], pos_data["positions"],
                                       pos_data["atom_types"])

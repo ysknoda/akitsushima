@@ -50,8 +50,9 @@ After Fourier transform in x and y the density becomes separable:
 
 Numerical grid
 ---------------
-xy plane  : regular N_gxy x N_gxy FFT grid (default 64).
-z axis    : uniform N_gz points covering [-Lz/2, +Lz/2) (default 256).
+xy plane  : regular N_gxy x N_gxy grid; default 'auto', dxy <= 1.0 sigma.
+z axis    : uniform N_gz points covering [-Lz/2, +Lz/2); default 'auto',
+            dz <= 0.20 sigma (ADR-0069; 64 and 256 before 0.4.0a19).
 
 G|| = 0 is evaluated in closed form, and G|| != 0 carries the cusp
 correction of _cusp_coeff, so that the z grid enters only beyond O(dz^2)
@@ -99,6 +100,74 @@ from ...constants import K_E
 _ESM_EV_PER_E2_ANG = K_E
 
 
+# ADR-0069: automatic grid.  The z-grid error goes as (dz / sigma)^4 q^2 /
+# sigma (MgO slab, q = +-2, sigma 0.5: 0.13 meV per ion at dz = 0.25 sigma,
+# 0.053 at 0.20, 1.7 at 0.47; sigma 0.25: 0.09 at 0.20), the in-plane one
+# is below 0.01 meV per ion for dxy / sigma <= ~1.
+AUTO_DZ_PER_SIGMA = 0.20
+AUTO_DXY_PER_SIGMA = 1.0
+WARN_DZ_PER_SIGMA = 0.5       # explicit grids: ~2 meV per ion beyond this
+WARN_DXY_PER_SIGMA = 1.5
+DRIFT_FACTOR = 1.25           # auto grid stretched past 1.25 x its target
+MEMORY_WARN_BYTES = 2.0e9
+_GRID_ARRAYS = 4              # complex (Nxy, Nxy, Nz) arrays alive at once
+
+
+def _is_auto(v) -> bool:
+    return v is None or (isinstance(v, str) and v.strip().lower() == "auto")
+
+
+def _inplane_length(lattice) -> float:
+    lattice = np.asarray(lattice, dtype=float)
+    return float(max(np.linalg.norm(lattice[0]), np.linalg.norm(lattice[1])))
+
+
+def resolve_esm_grid(lattice, sigma, n_grid_xy="auto", n_grid_z="auto",
+                     warn: bool = True) -> Tuple[int, int]:
+    """(n_grid_xy, n_grid_z) for a cell (ADR-0069).
+
+    ``'auto'`` (the default) takes the fewest points with
+    dz = Lz / n_grid_z <= 0.20 sigma and dxy = max(|a|, |b|) / n_grid_xy
+    <= 1.0 sigma (<= 0.1 meV per ion for q = +-2 and sigma >= 0.25 A
+    against the closed form of ADR-0068), n_grid_xy rounded up to an FFT-friendly size.  An integer
+    is used as given, with a warning when it is coarser than 0.5 sigma
+    (z) or 1.5 sigma (xy).  Either way, a grid whose arrays would take
+    more than 2 GB is warned about."""
+    from scipy.fft import next_fast_len
+    lattice = np.asarray(lattice, dtype=float)
+    sigma = float(sigma)
+    Lz = float(lattice[2, 2])
+    Lxy = _inplane_length(lattice)
+    if _is_auto(n_grid_xy):
+        nxy = int(next_fast_len(int(np.ceil(Lxy / (AUTO_DXY_PER_SIGMA * sigma) - 1e-9))))
+    else:
+        nxy = int(n_grid_xy)
+        if warn and Lxy / nxy > WARN_DXY_PER_SIGMA * sigma:
+            warnings.warn(
+                f"ESM: n_grid_xy = {nxy} gives dxy = {Lxy / nxy / sigma:.2f} sigma "
+                f"(> {WARN_DXY_PER_SIGMA}); the energy may be off by meV per ion.  "
+                f"Omit n_grid_xy (auto: dxy <= {AUTO_DXY_PER_SIGMA} sigma).",
+                UserWarning, stacklevel=3)
+    if _is_auto(n_grid_z):
+        nz = int(np.ceil(Lz / (AUTO_DZ_PER_SIGMA * sigma) - 1e-9))
+    else:
+        nz = int(n_grid_z)
+        if warn and Lz / nz > WARN_DZ_PER_SIGMA * sigma:
+            warnings.warn(
+                f"ESM: n_grid_z = {nz} gives dz = {Lz / nz / sigma:.2f} sigma "
+                f"(> {WARN_DZ_PER_SIGMA}); the energy may be off by ~2 meV per ion "
+                f"or more.  Omit n_grid_z (auto: dz <= {AUTO_DZ_PER_SIGMA} sigma).",
+                UserWarning, stacklevel=3)
+    mem = _GRID_ARRAYS * 16.0 * nxy * nxy * nz
+    if warn and mem > MEMORY_WARN_BYTES:
+        warnings.warn(
+            f"ESM: the {nxy} x {nxy} x {nz} grid needs ~{mem / 1e9:.1f} GB.  "
+            f"Set n_grid_xy / n_grid_z explicitly to trade accuracy for memory "
+            f"(the z error grows as (dz / sigma)^4 at first).",
+            UserWarning, stacklevel=3)
+    return max(nxy, 2), max(nz, 2)
+
+
 def _smooth_abs(u, s):
     """|u| convolved with a normalised Gaussian of standard deviation s,
     i.e. E|u + X| for X ~ N(0, s^2) (ADR-0068): the G|| = 0 Green
@@ -131,8 +200,12 @@ class ESMCalculator:
                  ESPRESSO; swapped in akitsushima before 2026-09-26.
 
     sigma      : Gaussian smearing width [A].  Default 0.5.
-    n_grid_xy  : FFT grid size per xy direction.  Default 64.
-    n_grid_z   : Number of z-grid points.  Default 256.
+    n_grid_xy  : grid points per in-plane direction, or ``'auto'``
+                 (default; dxy <= 1.0 sigma, ADR-0069).
+    n_grid_z   : z-grid points, or ``'auto'`` (default; dz <= 0.20 sigma).
+                 Auto values are fixed from the first cell; only a change
+                 of Lz (a different system: Lz never changes in an ESM run)
+                 resolves them again.
     external_field : uniform external electric field along z [V/A].
                  Only meaningful for BC2 and BC3.  Default 0.0.
     r_cut      : stored as attribute for solver layer.  Does not affect
@@ -157,8 +230,8 @@ class ESMCalculator:
                  charges: Union[dict, np.ndarray],
                  bc: str = 'bc1',
                  sigma: float = 0.5,
-                 n_grid_xy: int = 64,
-                 n_grid_z: int = 256,
+                 n_grid_xy: Union[int, str] = "auto",
+                 n_grid_z: Union[int, str] = "auto",
                  external_field: float = 0.0,
                  r_cut: float = 15.0):
 
@@ -183,8 +256,7 @@ class ESMCalculator:
                 "bc2 and bc3 were swapped in akitsushima.",
                 UserWarning, stacklevel=2)
         self.sigma = float(sigma)
-        self.n_grid_xy = int(n_grid_xy)
-        self.n_grid_z = int(n_grid_z)
+        self._grid_spec = (n_grid_xy, n_grid_z)
         self.external_field = float(external_field)
         self.r_cut = float(r_cut)
 
@@ -196,6 +268,7 @@ class ESMCalculator:
 
         # Validate lattice (z-vector must be along Cartesian z)
         self._validate_lattice(self.lattice)
+        self._resolve_grid(self.lattice)
 
         # Cached results (filled by compute)
         self._V_z: Optional[np.ndarray] = None   # V(z) planar-averaged [eV]
@@ -208,6 +281,46 @@ class ESMCalculator:
     # ------------------------------------------------------------------ #
     #  Setup                                                               #
     # ------------------------------------------------------------------ #
+
+    def _resolve_grid(self, lattice, warn: bool = True) -> None:
+        """Set n_grid_xy / n_grid_z from the spec and this cell (ADR-0069)."""
+        self.n_grid_xy, self.n_grid_z = resolve_esm_grid(
+            lattice, self.sigma, *self._grid_spec, warn=warn)
+        self._grid_Lz = float(np.asarray(lattice, float)[2, 2])
+        self._grid_drift_warned = False
+
+    @property
+    def grid_auto(self) -> Tuple[bool, bool]:
+        """Whether (n_grid_xy, n_grid_z) were chosen automatically."""
+        return _is_auto(self._grid_spec[0]), _is_auto(self._grid_spec[1])
+
+    def grid_summary(self) -> str:
+        """One line: the grid and its spacings in units of sigma."""
+        ax, az = self.grid_auto
+        Lxy = _inplane_length(self.lattice)
+        return (f"n_grid_xy = {self.n_grid_xy}{' (auto)' if ax else ''}, "
+                f"n_grid_z = {self.n_grid_z}{' (auto)' if az else ''}; "
+                f"dxy = {Lxy / self.n_grid_xy / self.sigma:.3f} sigma, "
+                f"dz = {float(self.lattice[2, 2]) / self.n_grid_z / self.sigma:.3f} sigma")
+
+    def _check_grid(self, lattice) -> None:
+        """Keep the grid for the run (ADR-0069, Q5): re-resolve only when
+        Lz changed (a new system), and warn once when the cell stretched an
+        auto in-plane spacing past 1.25 x its target."""
+        Lz = float(lattice[2, 2])
+        ax, az = self.grid_auto
+        if (ax or az) and abs(Lz - self._grid_Lz) > 1e-9 * max(Lz, 1.0):
+            self._resolve_grid(lattice)
+            return
+        if ax and not self._grid_drift_warned:
+            dxy = _inplane_length(lattice) / self.n_grid_xy
+            if dxy > DRIFT_FACTOR * AUTO_DXY_PER_SIGMA * self.sigma:
+                self._grid_drift_warned = True
+                warnings.warn(
+                    f"ESM: the cell grew to dxy = {dxy / self.sigma:.2f} sigma on the "
+                    f"n_grid_xy = {self.n_grid_xy} grid fixed at the start (target "
+                    f"{AUTO_DXY_PER_SIGMA}); the grid is kept for the run.",
+                    UserWarning, stacklevel=3)
 
     @staticmethod
     def _resolve_charges(charges, atom_types):
@@ -342,8 +455,9 @@ class ESMCalculator:
 
         # Update geometry (rebuilds grids if lattice changed)
         if not np.allclose(lattice, self.lattice):
-            self.lattice = lattice.copy()
             self._validate_lattice(lattice)
+            self._check_grid(lattice)
+            self.lattice = lattice.copy()
             self._setup_grids()
 
         # Detect geometry changes
@@ -406,11 +520,13 @@ class ESMCalculator:
         charges    : new charge specification (dict or array).  If None,
                      the original charge dict is re-applied to atom_types.
         """
-        self.lattice = np.asarray(lattice, dtype=float).copy()
+        lattice = np.asarray(lattice, dtype=float)
+        self._validate_lattice(lattice)
+        self._check_grid(lattice)
+        self.lattice = lattice.copy()
         self.positions = np.asarray(positions, dtype=float).copy()
         self.atom_types = list(atom_types)
         self.N = len(atom_types)
-        self._validate_lattice(self.lattice)
         self._setup_grids()
         if charges is not None:
             self._charges_orig = charges
@@ -1326,6 +1442,7 @@ class ESMCalculator:
         print(f"\n  ESM Summary  (bc={self.bc})")
         print(f"    N atoms       = {self.N}")
         print(f"    Total charge  = {q_tot:+.3f} e")
+        print(f"    Grid          = {self.grid_summary()}")
         print(f"    Lz            = {self._Lz:.2f} A  "
               f"  sigma = {self.sigma:.2f} A")
         print(f"    V(z) range    = [{V_z.min():.3f}, {V_z.max():.3f}] eV")
@@ -1357,10 +1474,17 @@ class ESMCoulomb:
 
     kind = "esm"
 
-    def __init__(self, bc="bc1", sigma=0.5, n_grid_xy=64, n_grid_z=256,
+    @property
+    def grid(self):
+        """(n_grid_xy, n_grid_z) in use, or None before the first call."""
+        return None if self._esm is None else (self._esm.n_grid_xy, self._esm.n_grid_z)
+
+    def __init__(self, bc="bc1", sigma=0.5, n_grid_xy="auto", n_grid_z="auto",
                  external_field=0.0):
         self.bc, self.sigma = bc, float(sigma)
-        self.n_grid_xy, self.n_grid_z = int(n_grid_xy), int(n_grid_z)
+        # 'auto' or an int; resolved from the first cell (ADR-0069)
+        self.n_grid_xy = n_grid_xy if _is_auto(n_grid_xy) else int(n_grid_xy)
+        self.n_grid_z = n_grid_z if _is_auto(n_grid_z) else int(n_grid_z)
         self.external_field = float(external_field)
         self.r_real = 11.0 * self.sigma
         self._esm = None
@@ -1371,6 +1495,8 @@ class ESMCoulomb:
                 lattice, positions, atom_types, np.asarray(q, float), bc=self.bc,
                 sigma=self.sigma, n_grid_xy=self.n_grid_xy,
                 n_grid_z=self.n_grid_z, external_field=self.external_field)
+            if any(self._esm.grid_auto):
+                print(f"  ESM grid: {self._esm.grid_summary()}")
         elif len(q) != self._esm.N or not np.allclose(q, self._esm._charges):
             self._esm.update_geometry(lattice, positions, atom_types,
                                       charges=np.asarray(q, float))

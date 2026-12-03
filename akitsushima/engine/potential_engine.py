@@ -108,9 +108,8 @@ class PotentialEngine:
 _ESM_CACHE: dict = {}
 
 
-def _esm_coulomb(esm: Optional[dict]):
-    """One ESMCoulomb per distinct setting (its grids and kernels persist
-    across calls, like the PPPM solver cache)."""
+def make_esm_coulomb(esm: Optional[dict]):
+    """A new ESMCoulomb from an ``esm`` settings block (checked)."""
     from .coulomb.esm import ESMCoulomb
     cfg = dict(esm or {})
     allowed = {"bc", "sigma", "n_grid_xy", "n_grid_z", "external_field"}
@@ -118,9 +117,22 @@ def _esm_coulomb(esm: Optional[dict]):
     if unknown:
         raise ValueError(f"coulomb_method 'esm': unknown setting(s) {sorted(unknown)}; "
                          f"allowed {sorted(allowed)}.")
+    return ESMCoulomb(**cfg)
+
+
+def _esm_coulomb(esm):
+    """The ESMCoulomb to use: the instance itself when a force function
+    passes its own (ADR-0069: one per force function, so an 'auto' grid
+    is fixed for that run and not shared with another system), else one
+    per distinct settings dict for direct callers (grids and kernels
+    persist across calls, like the PPPM solver cache)."""
+    from .coulomb.esm import ESMCoulomb
+    if isinstance(esm, ESMCoulomb):
+        return esm
+    cfg = dict(esm or {})
     key = tuple(sorted(cfg.items()))
     if key not in _ESM_CACHE:
-        _ESM_CACHE[key] = ESMCoulomb(**cfg)
+        _ESM_CACHE[key] = make_esm_coulomb(cfg)
     return _ESM_CACHE[key]
 
 

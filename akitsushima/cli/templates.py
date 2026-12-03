@@ -1037,8 +1037,10 @@ esm:
   # (bc2 and bc3 were swapped in akitsushima before 2026-09-26)
   bc:             bc1
   sigma:          0.5
-  n_grid_xy:      64
-  n_grid_z:       256
+  # n_grid_xy / n_grid_z: auto (default) takes dxy <= 1.0 sigma and
+  # dz <= 0.20 sigma (<= 0.1 meV per ion; ADR-0069); an integer overrides.
+  n_grid_xy:      auto
+  n_grid_z:       auto
   external_field: 0.0
   # esm is analysis-only (ADR-0008): single point, planar-averaged
   # potential, the potential at z = -/+ Lz/2 (vacuum level or electrode,
