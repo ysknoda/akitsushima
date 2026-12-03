@@ -172,6 +172,30 @@ def resolve_esm_sigma(lattice, positions, sigma="auto", warn: bool = True) -> fl
     return float(s)
 
 
+def _pairs_within(lattice, positions, r_max):
+    """Pairs (i < j) closer than r_max under the lateral minimum image:
+    (i, j, d = r_j - r_i, |d|) (ADR-0071).
+
+    The package's cell-list NeighbourList is periodic along all three
+    vectors; it is given a stand-in cell with the same a, b and c replaced
+    by (0, 0, Zbox), Zbox = the slab's z extent + 2 r_max + 1, so that no
+    pair closes through z (across the medium, which ESM's own c would
+    allow: two ions 4 sigma from either boundary are 8 sigma < 11 sigma
+    apart through it).  Requires r_max < half of each in-plane width, which
+    the caller checks."""
+    from ..neighborlist import NeighbourList
+    lattice = np.asarray(lattice, dtype=float)
+    pos = np.array(positions, dtype=float)
+    pos[:, 2] -= float(np.min(pos[:, 2]))
+    Zbox = float(np.max(pos[:, 2])) + 2.0 * r_max + 1.0
+    cell = np.array([lattice[0], lattice[1], [0.0, 0.0, Zbox]])
+    nl = NeighbourList(r_max, skin_width=0.0)
+    nl.build(cell, pos)
+    i, j, d, r = nl.get_pairs_arrays()
+    m = r < r_max
+    return (i[m].astype(np.intp), j[m].astype(np.intp), d[m], r[m])
+
+
 def _is_auto(v) -> bool:
     return v is None or (isinstance(v, str) and v.strip().lower() == "auto")
 
@@ -1589,11 +1613,17 @@ class ESMCoulomb:
         return E + e2, F + f2, (S + s2 if need_stress else None)
 
     def _real_space(self, lattice, pos, q):
+        """The real-space complement K sum_{i<j} q_i q_j erfc(r / 2 sigma) / r
+        over pairs closer than r_real = 11 sigma, lateral minimum image.
+
+        Pairs come from the cell-list NeighbourList on a stand-in cell open
+        along z (_pairs_within, ADR-0071), so memory and time grow with the
+        number of pairs within r_real, not with N^2: all N (N - 1) / 2
+        pairs were built and then cut (5.2 GB for 10^4 ions)."""
         N = len(pos)
         F = np.zeros((N, 3))
         S = np.zeros((3, 3))
-        widths = [abs(np.linalg.det(lattice)) / np.linalg.norm(np.cross(lattice[1], lattice[2])),
-                  abs(np.linalg.det(lattice)) / np.linalg.norm(np.cross(lattice[2], lattice[0]))]
+        widths = _inplane_widths(lattice)
         if self.r_real >= min(widths) / 2:
             raise ValueError(
                 f"ESMCoulomb: the real-space complement reaches 11 sigma = "
@@ -1601,13 +1631,8 @@ class ESMCoulomb:
                 f"({min(widths) / 2:.2f} A); enlarge the cell in x/y or lower sigma.")
         if N < 2:
             return 0.0, F, S
-        ii, jj = np.triu_indices(N, k=1)
-        d = pos[jj] - pos[ii]
-        s = d @ np.linalg.inv(lattice)
-        s[:, :2] -= np.round(s[:, :2])
-        d = s @ lattice
-        r = np.linalg.norm(d, axis=1)
-        m = (r < self.r_real) & (r > 1e-12)
+        ii, jj, d, r = _pairs_within(lattice, pos, self.r_real)
+        m = r > 1e-12
         ii, jj, d, r = ii[m], jj[m], d[m], r[m]
         qq = q[ii] * q[jj] * _ESM_EV_PER_E2_ANG
         a = 1.0 / (2.0 * self.sigma)
@@ -1616,8 +1641,9 @@ class ESMCoulomb:
         dedr = -qq * (erfc(a * r) / r**2
                       + 2.0 * a / np.sqrt(np.pi) * np.exp(-(a * r) ** 2) / r)
         f = (dedr / r)[:, None] * d          # force on i (d = r_j - r_i)
-        np.add.at(F, ii, f)
-        np.add.at(F, jj, -f)
+        for c in range(3):
+            F[:, c] = (np.bincount(ii, weights=f[:, c], minlength=N)
+                       - np.bincount(jj, weights=f[:, c], minlength=N))
         V = abs(np.linalg.det(lattice))
         S = -np.einsum("ma,mb->ab", f, d) / V
         return float(e.sum()), F, 0.5 * (S + S.T)

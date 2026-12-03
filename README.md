@@ -313,6 +313,10 @@
 > trial put an atom within 4 sigma of the medium; such trials are now
 > rejected.
 >
+> 0.4.0a21 (ADR-0071): ESM's real-space complement takes its pairs from
+> the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
+> instead of 9.7 s and 5.2 GB.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
