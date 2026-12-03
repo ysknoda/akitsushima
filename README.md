@@ -306,6 +306,13 @@
 > only).  Each force function owns its ESM grid.  An explicit grid
 > coarser than dz 0.5 sigma or dxy 1.5 sigma warns.
 >
+> 0.4.0a20 (ADR-0070): `coulomb_method: esm` takes `sigma: auto` by
+> default, min(0.9 W/22, gap/8, 1.5 A) from the first cell: 25.3 A wide
+> slab 5.3x faster and 15x more accurate than sigma 0.5 (the `esm` command
+> keeps 0.5).  Fix: GCMC / CFCMC with ESM stopped with a ValueError when a
+> trial put an atom within 4 sigma of the medium; such trials are now
+> rejected.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -440,8 +447,9 @@ potential:
   esm:
     bc: bc1                    # bc1 vacuum|slab|vacuum, bc2 metal|slab|metal,
                                # bc3 vacuum|slab|metal (Otani-Sugino / QE)
-    sigma: 0.5
-    # n_grid_xy, n_grid_z: auto (dxy <= 1.0 sigma, dz <= 0.20 sigma)
+    # sigma: auto (min(0.9 W/22, vacuum gap/8, 1.5 A); the energy does
+    #   not depend on it), n_grid_xy, n_grid_z: auto (dxy <= 1.0 sigma,
+    #   dz <= 0.20 sigma); numbers override
     external_field: 0.0        # V/A (bc2)
 ```
 
@@ -455,7 +463,11 @@ Sugino (PRB 73, 115407, App. B) within 0.01 meV per ion at dz = 0.12
 sigma and 0.05 at 0.20 sigma (MgO, sigma 0.5), forces within ~3e-6 eV/A (ADR-0068).  The
 grid is chosen from the first cell by default (n_grid_z: auto, dz <= 0.20
 sigma; n_grid_xy: auto, dxy <= 1.0 sigma; ADR-0069) and kept for the run;
-an integer overrides it.  The `esm` command
+an integer overrides it.  sigma is chosen the same way (ADR-0070): the
+largest the in-plane width and the vacuum allow, up to 1.5 A, since the
+point-charge energy does not depend on it and a larger one is cheaper and
+more accurate.  gcmc rejects trials within 4 sigma of the medium.  (The
+`esm` command keeps sigma 0.5: there it is the ions' smearing.)  The `esm` command
 writes the potential at z = -/+ Lz/2 (vacuum level or electrode) to
 `vacuum_level.txt`.
 

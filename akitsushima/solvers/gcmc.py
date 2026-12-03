@@ -8,6 +8,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
+from ..engine.coulomb.esm import ESMBoundaryError
 from ..fitting.force_fn import call_force_fn
 
 from ..constants import ATOMIC_MASS, EV_ANG_TO_AMU_ANG_FS2, K_B
@@ -491,6 +492,10 @@ class GCMCMDSimulation(_BaseMDSimulation):
         energies = np.array([self._probe_energy(p) for p in probes])
         idx_best = int(np.argmin(energies))
         pos_trial = probes[idx_best]
+        if not np.isfinite(energies[idx_best]):
+            # every probe in the ESM exclusion zone: the trial is rejected
+            self._last_ins_bias_log = 0.0
+            return pos_trial
 
         log_w  = -self._beta * energies
         log_w -= log_w.max()
@@ -515,8 +520,14 @@ class GCMCMDSimulation(_BaseMDSimulation):
         active_sp = getattr(self, '_active_sp', self.species)
         pos_ext   = np.vstack([self.positions, r_trial[None, :]])
         types_ext = self.atom_types + [active_sp]
-        e, _, _   = call_force_fn(self._force_fn, self.lattice, pos_ext, types_ext,
-                                  need_stress=False)
+        try:
+            e, _, _ = call_force_fn(self._force_fn, self.lattice, pos_ext, types_ext,
+                                    need_stress=False)
+        except ESMBoundaryError:
+            # ADR-0070: inside the ESM exclusion zone (4 sigma from the
+            # medium) -- an infinite energy, so the trial is rejected (a
+            # hard wall; detailed balance holds).  It used to stop the run.
+            return float("inf")
         return float(e) - self._get_energy()
 
     def _local_energy_of_atom(self, idx: int) -> float:
@@ -692,7 +703,11 @@ class GCMCMDSimulation(_BaseMDSimulation):
                 e_old = self._get_energy()
                 self.positions[idx] += disp
                 self._nl.build(self.lattice, self.positions)
-                e_new = self._get_energy()
+                try:
+                    e_new = self._get_energy()
+                except ESMBoundaryError:
+                    # ADR-0070: moved into the ESM exclusion zone -- rejected
+                    e_new = float("inf")
                 dU    = e_new - e_old
 
                 ln_acc = -beta * dU
@@ -1151,6 +1166,15 @@ class CFCMCSimulation(GCMCMDSimulation):
         # self.N counts whole atoms only.  It starts decoupled.
         self._lam = 0.0
         x_f = self.rng.uniform(0.0, 1.0, 3) @ self.lattice
+        from ..fitting.force_fn import uses_esm
+        if uses_esm(self._force_fn) and not np.isfinite(self._eval(np.vstack([self.positions, x_f[None, :]]),
+                                      self.atom_types + [self.species])):
+            # ADR-0070: not inside the ESM exclusion zone (redrawn only then)
+            for _ in range(1000):
+                x_f = self.rng.uniform(0.0, 1.0, 3) @ self.lattice
+                if np.isfinite(self._eval(np.vstack([self.positions, x_f[None, :]]),
+                                          self.atom_types + [self.species])):
+                    break
         self.positions = np.vstack([self.positions, x_f[None, :]])
         self.atom_types.append(self.species)
         self._masses = np.append(self._masses, self.mass)
@@ -1174,9 +1198,16 @@ class CFCMCSimulation(GCMCMDSimulation):
     def _eval(self, pos: np.ndarray, types: list, forces: bool = False):
         if len(types) == 0:
             return (0.0, np.empty((0, 3))) if forces else 0.0
+        if not forces:
+            try:
+                e, _, _ = call_force_fn(self._force_fn, self.lattice, pos, types,
+                                        need_stress=False)
+            except ESMBoundaryError:
+                return float("inf")   # ADR-0070: ESM exclusion zone
+            return float(e)
         e, f, _ = call_force_fn(self._force_fn, self.lattice, pos, types,
                                 need_stress=False)
-        return (float(e), np.asarray(f)) if forces else float(e)
+        return float(e), np.asarray(f)
 
     def _refresh_energies(self, forces: bool = False):
         """Cache U_N (whole atoms) and U_{N+1} (fractional atom as whole)."""
@@ -1284,6 +1315,8 @@ class CFCMCSimulation(GCMCMDSimulation):
             pos2 = np.vstack([self.positions, x_new[None, :]])
             types2 = self.atom_types + [self.species]
             E0n, E1n = self._E1, self._eval(pos2, types2)
+            if not np.isfinite(E1n):
+                return                # ADR-0070: in the ESM exclusion zone
             dU = self._U_at(lam2, E0n, E1n) - U_old
             ln_acc = (
                 np.log(V / (Lam3 * (n_sp + 1)))
@@ -1351,6 +1384,11 @@ class CFCMCSimulation(GCMCMDSimulation):
             self._E1 = self._eval(self.positions, self.atom_types)
         else:
             self._refresh_energies()
+        if not (np.isfinite(self._E0) and np.isfinite(self._E1)):
+            # ADR-0070: moved into the ESM exclusion zone -- rejected
+            self.positions[k] = r_old
+            self._E0, self._E1 = E0_old, E1_old
+            return
         if self._accept(-self._beta * (self._U() - U_old)):
             self._n_disp_acc += 1
         else:
