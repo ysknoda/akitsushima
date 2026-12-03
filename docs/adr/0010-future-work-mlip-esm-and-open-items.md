@@ -497,8 +497,35 @@ A1 before any relabelling is considered.
   - Use ac_elm_iso_r2 for GeSn vacancy cells.  Its domain is the 63-atom
     vacancy cells near equilibrium, up to the 800 K anneal of this
     test.
-  - Still open: the A6 stress question (Q23).  It can now be tested
+  - Was open: the A6 stress question (Q23).  It can now be tested
     against the 240 round-0..2 single points.
+- **A6 / Q23 checked (2026-12-04, review Q6 (a) + (b); scripts and logs
+  in `example/GeSn/a6_stress/`).  The fixed-basis hypothesis holds:** the
+  original ISIF 3 frames carry an isotropic pressure offset that grows
+  with the relaxation's volume change from its first frame,
+  roughly p_orig - p_fresh ~ +5 GPa x (V - V_first) / V_first, on top of
+  a constant ~ -0.12 GPa (EDIFF 0.064 / VASP version, seen on first
+  frames).
+  - Same geometry, fresh basis, EDIFF 1e-6 (5 frames): first frames
+    -0.12 / -0.12 GPa; last frames with dV/V0 +0.0095, +0.014, +0.111:
+    +0.01, -0.10, +0.54 GPa; all three diagonal components alike.
+  - (a) Same cell, no model: the last frame of each of the 40 training
+    runs against its round-0 rattled single point (sigma 0.1 A, fresh
+    basis): slope +4.7 +- 0.9 GPa per unit dV/V0, r = +0.62 (intercept
+    -2.0 GPa: the rattle's own pressure).  Against the MD-snapshot
+    single points the scatter is too large (slope +1.5 +- 2.1).
+  - (b) An ELM trained on the 240 fresh-basis single points only (test
+    S RMSE 0.44 GPa) on all 405 frames of the 50 runs: the residual
+    relative to each run's first frame has slope +8.3 +- 1.3 GPa (last
+    frames, n 50, r = +0.67); runs that expanded by 6-20 %: +0.80 GPa
+    on average.  A model compressibility error would also give a
+    slope, so (b) supports but does not size the effect; (a) does.
+  - Size: dV/V0 in the data spans -0.07 to +0.23, so late frames of the
+    strongly expanding runs are off by up to ~1 GPa, above the models'
+    test S RMSE (0.18 GPa).  No new DFT was needed (review Q6 (c) not
+    run).  Any change to the training data (dropping or down-weighting
+    the stress rows of late frames, or relabelling) is a separate ADR
+    and the user's decision.
 
 **B1. atomic_descriptor test** -- the test
 `test_test_suite_numba_cache_is_isolated_from_project_pycache` fails
@@ -526,7 +553,8 @@ cost; no system named, so the fallback order was agreed):
 
 1. ADR-0027 results and the A1 close-out: done the same day (ADR-0027
    "Results": A1 not re-judged, the round-5 ensemble recommended).
-2. **A6** stress question (Q23): first from existing data only -- (a)
+2. **A6** stress question (Q23), done the same day (A6 above: the
+   hypothesis holds).  Plan was: first from existing data only -- (a)
    the first- / last-frame differences against each relaxation's volume
    change, (b) a model trained on the fresh-basis single points of
    rounds 0-2 against all original frames; new DFT (same geometry, EDIFF
