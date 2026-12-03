@@ -300,23 +300,32 @@ def test_harmonic_prefactor_synthetic():
     )
 
 
-_SW_EXAMPLE = "/Users/yusuke/Claude_Code/akitsushima/example/neb/Si_vac_2x2x2"
+# Frozen copies of a check_neb_tsa.py run (tests/data/sw_si_vacancy_hop/
+# README.md).  The test read them from the git-ignored example/ until
+# 2026-12-03, where a later run of the script replaced the saddle and the
+# reference value with it.
+_SW_DATA = os.path.join(os.path.dirname(__file__), "data", "sw_si_vacancy_hop")
+_SW_POTENTIAL = {
+    "type": "SW",
+    "species": ["Si"],
+    "params": {"A": 7.049556, "B": 0.6022246, "a": 1.8, "costheta0": -0.333333,
+               "epsilon": 2.1682, "gamma": 1.2, "lambda": 21.0, "p": 4, "q": 0,
+               "sigma": 2.0951},
+}
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not os.path.isdir(_SW_EXAMPLE), reason="local example data")
 def test_htst_prefactor_matches_independent_sw_si_value(tmp_path):
     """SW Si vacancy hop, 63 atoms (ADR-0003 T5): the Vineyard prefactor
-    from neb's rate_estimate: htst against the value check_neb_tsa.py
-    computed from its own independent Hessians, 6.892e13 Hz, and the
-    imaginary frequency against its -178.10 cm^-1."""
+    from neb's rate_estimate: htst, and the same code on check_neb_tsa.py's
+    saddle against the value that script computed from its own independent
+    Hessians, 7.5535e13 Hz and -178.553 cm^-1."""
     from akitsushima.io.poscar import parse_poscar
     from akitsushima.solvers.config_bridge import _build_force_fn_from_yaml
 
-    cfg = yaml.safe_load(open(f"{_SW_EXAMPLE}/neb.yaml"))
-    fn, _, _, _ = _build_force_fn_from_yaml(cfg["potential"])
-    s_is = parse_poscar(cfg["structure"]["poscar_initial"])
-    s_fs = parse_poscar(cfg["structure"]["poscar_final"])
+    fn, _, _, _ = _build_force_fn_from_yaml(_SW_POTENTIAL)
+    s_is = parse_poscar(os.path.join(_SW_DATA, "POSCAR_IS"))
+    s_fs = parse_poscar(os.path.join(_SW_DATA, "POSCAR_FS"))
     chain = NEBChain.linear_interpolation(
         s_is["positions"],
         s_fs["positions"],
@@ -339,12 +348,13 @@ def test_htst_prefactor_matches_independent_sw_si_value(tmp_path):
     assert res["ts_verification"]["imag_freq_cm"] == pytest.approx(-178.48, abs=0.05)
     rate = res["rate"]
     assert rate["model"] == "htst" and rate["n_modes_is"] == 3 * 63 - 3
-    # Converged saddle: 7.44e13 Hz (fmax 1e-5); the reference 6.892e13 of
-    # check_neb_tsa.py came from a saddle converged only to fmax 0.01.
+    # Converged saddle: 7.44e13 Hz (fmax 1e-5); the reference 7.5535e13 of
+    # check_neb_tsa.py comes from a saddle converged only to fmax 1e-3
+    # (6.892e13 from its fmax 0.01 saddle before 2026-12-02).
     assert rate["prefactor_Hz"] == pytest.approx(7.44e13, rel=5e-3)
     assert not any("HTST prefactor from a saddle" in w for w in res["warnings"])
-    # The same code on that old saddle reproduces the independent value.
-    old = parse_poscar(f"{_SW_EXAMPLE}/neb_output/POSCAR_TS")["positions"]
+    # The same code on that saddle reproduces the independent value.
+    old = parse_poscar(os.path.join(_SW_DATA, "POSCAR_TS_check"))["positions"]
     m = np.full(63, 28.0855)  # check_neb_tsa.py's mass
     f = []
     for pos in (s_is["positions"], old):
@@ -354,8 +364,8 @@ def test_htst_prefactor_matches_independent_sw_si_value(tmp_path):
         t.verbose_hessian = False
         t.compute_hessian(delta=0.005)  # its displacement
         f.append(t.analyse_modes()["frequencies_meV"])
-    assert harmonic_prefactor(f[0], f[1], 0.1)[0] == pytest.approx(6.892e13, rel=1e-3)
-    assert f[1][0] * 8.0655439 == pytest.approx(-178.10, abs=0.01)
+    assert harmonic_prefactor(f[0], f[1], 0.1)[0] == pytest.approx(7.5535e13, rel=1e-3)
+    assert f[1][0] * 8.0655439 == pytest.approx(-178.553, abs=0.01)
     assert rate["rate_per_s"] == pytest.approx(
         rate["prefactor_Hz"]
         * np.exp(-res["activation_energy"] / (8.617333262e-5 * 300)),

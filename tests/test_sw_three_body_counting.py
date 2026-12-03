@@ -23,6 +23,7 @@ independent of the engine's neighbour list and kernels.
 import contextlib
 import io
 import itertools
+import os
 
 import numpy as np
 import pytest
@@ -162,9 +163,13 @@ def _tomita():
 
     from akitsushima.fitting import MultiSpeciesStillingerWeberParameterSet as MS
 
-    recs = yaml.safe_load(open("example/GeSn/relax/gesn_sw_relax.yaml"))["potential"][
-        "params"
-    ]
+    # Frozen copy of example/GeSn/relax/gesn_sw_relax.yaml's potential
+    # (example/ is not tracked by git, and the relative path needed the
+    # repository root as working directory; 2026-12-03).
+    path = os.path.join(os.path.dirname(__file__), "data", "gesn_tomita_sw",
+                        "potential.yaml")
+    with open(path) as fh:
+        recs = yaml.safe_load(fh)["params"]
     return MS._to_nested(recs)
 
 
