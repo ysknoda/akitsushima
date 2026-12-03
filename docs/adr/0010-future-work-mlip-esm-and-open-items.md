@@ -110,6 +110,24 @@ adjust -- a grand-canonical treatment of the electrons, related to item
 1b.  Open: formulation for fixed point charges (electrode charge as a
 dynamical or optimised variable) and its verification.
 
+## 4b. Dielectric medium and electrolyte (ADR-0068, recorded 2026-12-03)
+
+Otani & Sugino (2006) give a fourth boundary condition, bc(iv) solvent |
+vacuum | solvent: semi-infinite media of relative permittivity eps_r
+(78.4 for water) at |z| >= z1, Green function eq. (16), images weighted
+by ((eps_r - 1)/(eps_r + 1))^n, eq. (17).  A finite eps_r needs a
+neutralising charge for a charged slab; the paper supplies it with the
+modified Poisson-Boltzmann (MPB) electrolyte of its Appendix A (ion
+densities solved self-consistently with V, a Stern layer, an exclusion
+volume), on a z grid several times longer than the slab's.  Neither is
+implemented: the paper keeps the nuclei in eps_r = 1 regions, and no
+classical-force-field use of a dielectric continuum is in sight yet.
+The Green function itself would be one more kernel for `_esm_apply`
+(the image series is geometric, as for bc2); MPB would make the G|| = 0
+solve self-consistent.  Also not adopted: a cell boundary z0 separate
+from the medium at z1 (Quantum ESPRESSO's esm_w) -- with no wave
+functions, z1 = Lz/2 places the medium through Lz alone.
+
 ## Appendix: MLIPs that separate short- and long-range energies (literature, 2026-09-27)
 
 Surveyed for item 1 (and items 1b, 4).  Only what was read in the source

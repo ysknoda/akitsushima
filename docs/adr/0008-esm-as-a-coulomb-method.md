@@ -4,6 +4,11 @@ status: accepted
 
 # ESM as a Coulomb method of the force field, not a solver
 
+> Partly superseded by ADR-0068 (2026-12-03): the G|| = 0 solve, the
+> z-grid error, the bc1 neutrality rule and the analysis helpers were
+> revised after a check against the paper; the refusal distance near the
+> boundary is 4 sigma, not "~11 sigma / 2" as written in decision 2.
+
 The Effective Screening Medium method (Otani & Sugino, Phys. Rev. B 73,
 115407 (2006)) solves the Poisson equation of a charge distribution
 analytically under slab boundary conditions: vacuum or grounded metal at

@@ -9,9 +9,11 @@ x = y = 8 A in a 16 x 16 x 32 A cell, sigma = 0.5 A.
 
 Before the fixes every value below was off by 0.26-1.8 eV per ion (the
 self-energy divided by the cell area, E1; the G|| = 0 field with the wrong
-sign, E3; spurious images in bc1 and a wrong metal | metal kernel, E3).  What is left
-is the z-grid sampling of the Gaussians, O(dz^2): 5 meV per ion at
-n_grid_z = 512, 1.3 at 1024.
+sign, E3; spurious images in bc1 and a wrong metal | metal kernel, E3).  The
+z-grid sampling of the Gaussians then left 5 meV per ion at n_grid_z = 512;
+since ADR-0068 (closed-form G|| = 0, cusp correction) it is < 0.01 meV
+against the closed-form Appendix B sum, and these image-Ewald values agree
+with that sum within 0.06 meV per ion (test_esm_paper_reference.py).
 """
 
 import numpy as np
@@ -60,7 +62,7 @@ def _calc(bc, pos, field=0.0, nz=512):
 def test_pair_energy_matches_the_image_ewald_reference(bc, d):
     pos = _pair(d)
     E = _calc(bc, pos)(LAT, pos, ["Na", "Cl"])[0]
-    assert abs(E - REF[(bc, d)]) / 2 < 8e-3
+    assert abs(E - REF[(bc, d)]) / 2 < 1e-4
 
 
 @pytest.mark.slow

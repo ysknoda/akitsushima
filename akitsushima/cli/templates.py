@@ -1041,8 +1041,10 @@ esm:
   n_grid_z:       256
   external_field: 0.0
   # esm is analysis-only (ADR-0008): single point, planar-averaged
-  # potential, work function, charge density.  To relax or run MD with ESM
-  # electrostatics use relax / md with potential.coulomb_method: esm.
+  # potential, the potential at z = -/+ Lz/2 (vacuum level or electrode,
+  # vacuum_level.txt; ADR-0068), charge density.  bc1 needs a neutral cell.
+  # To relax or run MD with ESM electrostatics use relax / md with
+  # potential.coulomb_method: esm.
   verbose: true
 """
 

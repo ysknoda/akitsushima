@@ -101,7 +101,7 @@ def cmd_esm(args) -> int:
     # which raises AttributeError on a tuple immediately.
     z_axis, V_z = esm.get_potential_profile()
     _, rho_z    = esm.charge_density_profile()
-    wf          = esm.work_function()
+    v_left, v_right = esm.vacuum_levels()
     t_sections.append(("ESM electrostatics", _time.perf_counter()-t0))
 
     np.savetxt(os.path.join(output_dir,"potential_profile.dat"),
@@ -109,13 +109,20 @@ def cmd_esm(args) -> int:
                header="z(A)  V(eV)")
     np.savetxt(os.path.join(output_dir,"charge_density.dat"),
                np.column_stack([z_axis, rho_z]),
-               header="z(A)  rho(e/A^3)")
-    with open(os.path.join(output_dir,"work_function.txt"),"w") as fh:
-        fh.write(f"work_function_eV = {wf:.6f}\n")
+               header="z(A)  rho(e/A)")
+    # ADR-0068: point charges have no Fermi level, so there is no work
+    # function to report (work_function.txt before 0.4.0a18); the
+    # potential at each cell boundary is the vacuum level on a vacuum
+    # side and the electrode potential on a metal side.
+    with open(os.path.join(output_dir,"vacuum_level.txt"),"w") as fh:
+        fh.write(f"# bc = {esm.bc}; planar-averaged potential at z = -Lz/2 and +Lz/2\n")
+        fh.write(f"V_left_eV = {v_left:.6f}\n")
+        fh.write(f"V_right_eV = {v_right:.6f}\n")
 
     _print_results_header("esm")
     print(f"\n[Electrostatics]")
-    print(f"  Work function : {wf:.6f} eV")
+    print(f"  V(-Lz/2)      : {v_left:.6f} eV")
+    print(f"  V(+Lz/2)      : {v_right:.6f} eV")
     print(f"  V_min         : {float(np.min(V_z)):.4f} eV  at z={z_axis[int(np.argmin(V_z))]:.2f} A")
     print(f"  V_max         : {float(np.max(V_z)):.4f} eV  at z={z_axis[int(np.argmax(V_z))]:.2f} A")
     esm.print_summary()
