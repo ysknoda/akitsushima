@@ -300,6 +300,12 @@
 > them), and `esm` writes `vacuum_level.txt` instead of
 > `work_function.txt`.
 >
+> 0.4.0a19 (ADR-0069): `n_grid_xy` and `n_grid_z` default to `auto`:
+> dz <= 0.20 sigma and dxy <= 1.0 sigma from the first cell, kept for the
+> run (<= 0.1 meV per ion; 64 x 64 x 256 before, which suited Lz ~ 30 A
+> only).  Each force function owns its ESM grid.  An explicit grid
+> coarser than dz 0.5 sigma or dxy 1.5 sigma warns.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -435,8 +441,7 @@ potential:
     bc: bc1                    # bc1 vacuum|slab|vacuum, bc2 metal|slab|metal,
                                # bc3 vacuum|slab|metal (Otani-Sugino / QE)
     sigma: 0.5
-    n_grid_xy: 32
-    n_grid_z: 512
+    # n_grid_xy, n_grid_z: auto (dxy <= 1.0 sigma, dz <= 0.20 sigma)
     external_field: 0.0        # V/A (bc2)
 ```
 
@@ -446,8 +451,11 @@ b_y; NPT only with `cell_dof: xy` or `xy_iso` at P = 0 (ADR-0036) and
 kappa refuses ESM; phonon needs supercell [N, N, 1]; gcmc
 inserts charged species only with bc2 / bc3, and bc1 refuses a net
 charge.  The energy agrees with the closed-form Ewald sum of Otani &
-Sugino (PRB 73, 115407, App. B) within 0.01 meV per ion at n_grid_z 512
-and 0.1 at 256, forces within ~3e-6 eV/A (ADR-0068).  The `esm` command
+Sugino (PRB 73, 115407, App. B) within 0.01 meV per ion at dz = 0.12
+sigma and 0.05 at 0.20 sigma (MgO, sigma 0.5), forces within ~3e-6 eV/A (ADR-0068).  The
+grid is chosen from the first cell by default (n_grid_z: auto, dz <= 0.20
+sigma; n_grid_xy: auto, dxy <= 1.0 sigma; ADR-0069) and kept for the run;
+an integer overrides it.  The `esm` command
 writes the potential at z = -/+ Lz/2 (vacuum level or electrode) to
 `vacuum_level.txt`.
 

@@ -151,4 +151,5 @@ and +0.11 (MgO) meV per ion.
   `ESMCalculator.work_function()` and `surface_dipole_correction()` are
   gone (`vacuum_levels()`); `esm` writes `vacuum_level.txt`.
 - The z grid now enters at O(dz^4); n_grid_z 256 may suffice where 512
-  or 1024 was used.  Changing the default is left for later (Q10).
+  or 1024 was used.  Changing the default is left for later (Q10): done
+  in ADR-0069 (n_grid_xy, n_grid_z = auto).

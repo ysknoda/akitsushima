@@ -247,6 +247,9 @@ def make_force_fn(backend,
                 "make_force_fn('buckingham'): r_cut= is required.")
         _rc     = float(r_cut)
         _engine = PotentialEngine().add(BuckinghamPotential(buck_params, r_cut=_rc))
+        # ADR-0069: this force function's own ESMCoulomb, so its 'auto'
+        # grid is fixed from this run's first cell.
+        _esm_arg = _own_esm(coulomb_method, esm)
 
         def _buck(lattice, positions, atom_types, neigh_list=None, need_stress=True):
             return compute_all_general(
@@ -259,7 +262,7 @@ def make_force_fn(backend,
                 pppm_mesh      = pppm_mesh,
                 pppm_order     = pppm_order,
                 neigh_list     = neigh_list,
-                esm            = esm,
+                esm            = _esm_arg,
                 need_stress    = need_stress)
         _buck.r_cut  = _rc
         _buck.kind   = "buckingham"
@@ -296,6 +299,8 @@ def make_force_fn(backend,
             # wurtzite ZnO it moves the energy from -19.7 to +3.1 eV/atom,
             # i.e. from bound to unbound.  Route it through the same
             # electrostatics the 'buckingham' backend uses instead.
+            _esm_arg = _own_esm(coulomb_method, esm)
+
             def _engine_coulomb_fn(lattice, positions, atom_types,
                                    neigh_list=None, need_stress=True):
                 return compute_all_general(
@@ -308,7 +313,7 @@ def make_force_fn(backend,
                     pppm_mesh      = pppm_mesh,
                     pppm_order     = pppm_order,
                     neigh_list     = neigh_list,
-                    esm            = esm,
+                    esm            = _esm_arg,
                     need_stress    = need_stress)
             _engine_coulomb_fn.r_cut  = _rc
             _engine_coulomb_fn.kind   = "engine"
@@ -417,6 +422,15 @@ def call_force_fn(fn, lattice, positions, atom_types, need_stress=True, **kw):
     if not need_stress and accepts_need_stress(fn):
         return fn(lattice, positions, atom_types, need_stress=False, **kw)
     return fn(lattice, positions, atom_types, **kw)
+
+
+def _own_esm(coulomb_method, esm):
+    """An ESMCoulomb owned by one force function (ADR-0069), or the
+    settings unchanged for the other Coulomb methods."""
+    if coulomb_method != "esm":
+        return esm
+    from ..engine.potential_engine import make_esm_coulomb
+    return make_esm_coulomb(esm)
 
 
 def uses_esm(force_fn) -> bool:
