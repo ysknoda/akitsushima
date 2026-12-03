@@ -63,4 +63,5 @@ The whole `ESMCoulomb` call for 10^4 ions (auto sigma 1.5, grid 48 x 48 x
 4.1 s.  The rest is the grid side: `_build_charge_density_2d` and
 `_compute_forces` form (N, Nxy^2) structure-factor arrays (phases, W, U),
 O(N Nxy^2) in time and memory.  Charge assignment by FFT (as PPPM does)
-would make it O(N + Nxy^2 Nz log); a separate task.
+would make it O(N + Nxy^2 Nz log); a separate task: done in ADR-0072
+(B-spline assignment, 0.4.0a22).
