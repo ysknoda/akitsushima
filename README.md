@@ -317,6 +317,15 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a22 (ADR-0072): ESM's grid side assigns the ions to the in-plane
+> grid with order-8 B-splines and FFTs it (as PPPM does) instead of
+> forming every ion's structure factor: the grid side of 10^4 ions takes
+> 0.76 s and 0.13 GB instead of 4.9 s and 1.9 GB (3 x 10^4: 2.1 s, 0.4 GB
+> instead of 17 GB).  Energies move by <= 2e-4 meV per ion, forces by <= 5e-6 eV/A;
+> the in-plane net force is no longer exactly zero (~1e-8 eV/A per ion).
+> The stress is now the exact strain derivative of the energy (|G| was
+> rounded to 8 digits, a 2e-5 eV staircase under strain).
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that

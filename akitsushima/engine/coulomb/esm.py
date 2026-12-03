@@ -46,7 +46,12 @@ width sigma (default 0.5 A):
 After Fourier transform in x and y the density becomes separable:
 
     rho_I(G||, z) = q_I x exp(-G||^2 sigma^2/2) / (sigma sqrt(2pi))
-                 x exp(-(z-z_I)^2/(2sigma^2)) x exp(i G||.r||_I)
+                 x exp(-(z-z_I)^2/(2sigma^2)) x exp(-i G||.r||_I)
+
+The in-plane phase is interpolated from an order-8 B-spline assignment on
+a grid twice as fine as the G grid and a 2-D FFT, as in PPPM (ADR-0072:
+O(N p^2 Nz) instead of O(N Nxy^2 Nz); within 2e-4 meV per ion and 5e-6
+eV/A of the exact phase sum, which is kept as a test reference).
 
 Numerical grid
 ---------------
@@ -258,6 +263,135 @@ def _smooth_abs(u, s):
     return (u * erf(u / (np.sqrt(2.0) * s))
             + s * np.sqrt(2.0 / np.pi) * np.exp(-0.5 * (u / s) ** 2))
 
+
+
+# ADR-0072: in-plane charge assignment.  Each ion's in-plane structure
+# factor exp(-i G.R) is interpolated from a B-spline assignment on a grid
+# ASSIGN_OVERSAMPLE times finer than the G grid (as in PPPM / smooth PME),
+# instead of being formed for every (ion, G): O(N p^2 Nz + Nxy^2 Nz log)
+# in place of O(N Nxy^2 Nz) time and O(N Nxy^2) memory.  Against the exact
+# structure factor (MgO slab, 72 ions, sigma 0.5, dxy 0.94 sigma): 1.6e-4
+# meV per ion and 4e-6 eV/A at order 8 and 2x (p 6 2x: 5e-3 meV, 1.5e-4
+# eV/A; p 8 1x: 2e-2 meV, 3e-3 eV/A).
+ASSIGN_ORDER = 8
+ASSIGN_OVERSAMPLE = 2
+_ASSIGN_CHUNK_POINTS = 1 << 24    # fine-grid points per z chunk (memory)
+
+
+def _bspline_weights(u, p):
+    """Centred cardinal B-spline of order p at the p grid points around u.
+
+    Returns i0 (N,) int, the first grid point, and w, dw (N, p): the
+    weights M_p(u - (i0 + k)) (they sum to 1) and their derivatives with
+    respect to u.  De Boor's recursion on unit-spaced points, as
+    ``pppm._bspline_weights_all``; dM_p(t)/dt = M_{p-1}(t) - M_{p-1}(t-1).
+    """
+    u = np.asarray(u, dtype=float)
+    n = len(u)
+    i0 = np.floor(u).astype(np.int64) - p // 2 + 1
+    t = (u - i0)[:, None] - np.arange(p)[None, :] + 0.5 * p
+    zero = np.zeros((n, 1))
+    W = np.where((t >= 0.0) & (t < 1.0), 1.0, 0.0)
+    W_lower = W
+    for r in range(2, p + 1):
+        W_lower = W
+        W_next = np.concatenate([W[:, 1:], zero], axis=1)
+        W = np.maximum((t * W + (r - t) * W_next) / (r - 1), 0.0)
+    dW = W_lower - np.concatenate([W_lower[:, 1:], zero], axis=1)
+    return i0, W, dW
+
+
+class _InplaneAssignment:
+    """B-spline assignment of ions to the in-plane grid (ADR-0072).
+
+    For an ion at fractional (u, v) of an Mx x My grid (Mx = os Nx),
+    exp(-2 pi i (m u / Mx)) ~= D(m) sum_k M_p(u - k) exp(-2 pi i m k / Mx)
+    with D(m) = 1 / sinc^p(pi m / Mx), for the G grid's |m| <= Nx / 2.
+    So sum_I q_I exp(-i G.R_I) g(z - Z_I) is D(G) times the 2-D DFT of the
+    assigned grid, and the energy keeps its form: the forces below are its
+    exact derivatives, and its in-plane strain derivative is the old
+    formula (the assigned grid and D depend on fractional coordinates and
+    integers m only).  G = 0 is exact (the weights sum to 1).
+    """
+
+    def __init__(self, positions, Lx, Ly, Nx, Ny,
+                 p=ASSIGN_ORDER, oversample=ASSIGN_OVERSAMPLE):
+        from scipy import sparse
+
+        N = len(positions)
+        Mx, My = oversample * Nx, oversample * Ny
+        self.Mx, self.My = Mx, My
+        ix, wx, dwx = _bspline_weights((positions[:, 0] / Lx % 1.0) * Mx, p)
+        iy, wy, dwy = _bspline_weights((positions[:, 1] / Ly % 1.0) * My, p)
+        kx = (ix[:, None] + np.arange(p)) % Mx
+        ky = (iy[:, None] + np.arange(p)) % My
+        rows = (kx[:, :, None] * My + ky[:, None, :]).ravel()
+        cols = np.repeat(np.arange(N), p * p)
+
+        def matrix(a, b):
+            vals = (a[:, :, None] * b[:, None, :]).ravel()
+            return sparse.csr_matrix((vals, (rows, cols)), shape=(Mx * My, N))
+
+        self.A = matrix(wx, wy)                     # (Mx My, N)
+        self.Ax = matrix(dwx * (Mx / Lx), wy)       # d/dx [1/A]
+        self.Ay = matrix(wx, dwy * (My / Ly))
+        # the G grid's integer indices m (fftfreq order) and D(m)
+        self.mx = np.rint(np.fft.fftfreq(Nx) * Nx).astype(np.int64)
+        self.my = np.rint(np.fft.fftfreq(Ny) * Ny).astype(np.int64)
+
+        def deconv(m, M):
+            x = np.pi * m / M
+            xs = np.where(m == 0, 1.0, x)
+            return np.where(m == 0, 1.0, (xs / np.sin(xs)) ** p)
+
+        self.D = deconv(self.mx, Mx)[:, None] * deconv(self.my, My)[None, :]
+        pos_y = self.my >= 0
+        self._pos = pos_y
+        self._chunk = max(1, _ASSIGN_CHUNK_POINTS // (Mx * My))
+
+    def structure_factor(self, X):
+        """S(G, z) = sum_I X[I, z] exp(-i G.R_I) on the G grid,
+        (Nx, Ny, Nz) complex, for X (N, Nz) real."""
+        Nx, Ny, Nz = len(self.mx), len(self.my), X.shape[1]
+        out = np.empty((Nx, Ny, Nz), dtype=complex)
+        mxp = self.mx % self.Mx
+        mxn = (-self.mx) % self.Mx
+        pos = self._pos
+        for z0 in range(0, Nz, self._chunk):
+            z1 = min(Nz, z0 + self._chunk)
+            Q = (self.A @ X[:, z0:z1]).reshape(self.Mx, self.My, z1 - z0)
+            R = np.fft.rfft2(Q, axes=(0, 1))       # (Mx, My // 2 + 1, nz)
+            out[:, pos, z0:z1] = R[mxp][:, self.my[pos]]
+            out[:, ~pos, z0:z1] = np.conj(R[mxn][:, -self.my[~pos]])
+        return out * self.D[:, :, None]
+
+    def potential_at_ions(self, H, Y, dY):
+        """For H (Nx, Ny, Nz) complex on the G grid, the real field
+        phi(r, z) = Re sum_G D(G) H(G, z) exp(+i G.r) on the assignment
+        grid, and per ion
+            sum_z Y[I, z] d/dx phi(R_I, z), the same for y,
+            sum_z dY[I, z] phi(R_I, z)
+        (phi interpolated with the same B-spline weights)."""
+        Nz = H.shape[2]
+        N = Y.shape[0]
+        Hd = 0.5 * self.D[:, :, None] * H
+        mxp = self.mx % self.Mx
+        mxn = (-self.mx) % self.Mx
+        pos, neg = self.my >= 0, self.my <= 0
+        Mxy = self.Mx * self.My
+        out = np.zeros((N, 3))
+        for z0 in range(0, Nz, self._chunk):
+            z1 = min(Nz, z0 + self._chunk)
+            # Hermitian half spectrum of (H + conj(H(-G))) / 2 on the fine grid
+            Hh = np.zeros((self.Mx, self.My // 2 + 1, z1 - z0), dtype=complex)
+            Hh[np.ix_(mxp, self.my[pos])] += Hd[:, pos, z0:z1]
+            Hh[np.ix_(mxn, -self.my[neg])] += np.conj(Hd[:, neg, z0:z1])
+            phi = np.fft.irfft2(Hh, s=(self.Mx, self.My), axes=(0, 1))
+            phi = (phi * Mxy).reshape(Mxy, z1 - z0)
+            out[:, 0] += np.sum(Y[:, z0:z1] * (self.Ax.T @ phi), axis=1)
+            out[:, 1] += np.sum(Y[:, z0:z1] * (self.Ay.T @ phi), axis=1)
+            out[:, 2] += np.sum(dY[:, z0:z1] * (self.A.T @ phi), axis=1)
+        return out
 
 class ESMCalculator:
     """
@@ -642,19 +776,12 @@ class ESMCalculator:
                     f"electrode carries the counter-charge).")
 
         Lz = self._Lz
-        Nx = Ny = self.n_grid_xy
-        Nz = self.n_grid_z
         dz = self._dz
         z_g = self._z_grid        # (Nz,) uniform z grid [A]
         Gpar = self._Gpar          # (Nx, Ny) [A^-1]
-        sig = self.sigma
 
         # -- 1. Build charge density rho(G||, z) ---------------
-        rho_Gz = self._build_charge_density_2d(positions, self._charges,
-                                                Nx, Ny, Nz, Lz,
-                                                self._Lx, self._Ly,
-                                                sig, z_g,
-                                                self._GX, self._GY)
+        rho_Gz = self._build_charge_density_2d(positions, self._charges)
         self._rho_Gz = rho_Gz      # (Nx, Ny, Nz) complex
 
         # -- 2. Solve Poisson equation: rho -> V(G||, z) -------
@@ -668,10 +795,7 @@ class ESMCalculator:
         energy = self._compute_energy(rho_Gz, V_Gz, dz)
 
         # -- 5. Forces [eV/A] ----------------------------------
-        forces = self._compute_forces(positions, self._charges,
-                                       V_Gz, Nx, Ny, Nz,
-                                       self._Lx, self._Ly, Lz,
-                                       self._GX, self._GY)
+        forces = self._compute_forces(positions, self._charges, V_Gz)
 
         # -- 6. Stress [eV/A^3] --------------------------------
         if not need_stress:
@@ -686,8 +810,47 @@ class ESMCalculator:
     #  Step 1: Build rho(G||, z)                                            #
     # ------------------------------------------------------------------ #
 
+    def _z_gaussians(self, z_atoms):
+        """g(z - Z_I) on the z grid, (N, Nz) [1/A], and d g / d Z_I."""
+        sig = self.sigma
+        dzm = self._z_grid[None, :] - np.asarray(z_atoms, float)[:, None]
+        dzm -= self._Lz * np.round(dzm / self._Lz)       # minimum image
+        g = np.exp(-0.5 * dzm**2 / sig**2) / (sig * np.sqrt(2.0 * np.pi))
+        return g, g * dzm / sig**2
+
+    def _build_charge_density_2d(self, positions, charges, keep=True):
+        """rho(G||, z) [e/A^3], (Nx, Ny, Nz) complex: each ion a Gaussian of
+        standard deviation sigma, its in-plane structure factor from the
+        B-spline assignment of ADR-0072 (``_InplaneAssignment``)::
+
+            rho(G, z) = (1 / A) exp(-G^2 sigma^2 / 2)
+                        sum_I q_I exp(-i G.R_I) g(z - Z_I)
+
+        The sign of the phase is the one ``np.fft.ifft2`` inverts to a
+        density at R_I, not at its mirror image (see
+        ``_charge_density_exact``).  With keep, the assignment is kept for
+        ``_compute_forces``."""
+        Nx = Ny = self.n_grid_xy
+        Nz = self.n_grid_z
+        q = np.asarray(charges, dtype=float)
+        pos = np.asarray(positions, dtype=float)
+        m = q != 0.0
+        q, pos = q[m], pos[m]
+        if keep:
+            self._assign_mask = m
+            self._assign = None
+        if not m.any():
+            return np.zeros((Nx, Ny, Nz), dtype=complex)
+        g, _ = self._z_gaussians(pos[:, 2])
+        asg = _InplaneAssignment(pos, self._Lx, self._Ly, Nx, Ny)
+        if keep:
+            self._assign = asg
+        S = asg.structure_factor(q[:, None] * g)
+        fform = np.exp(-0.5 * (self._GX**2 + self._GY**2) * self.sigma**2)
+        return S * (fform / (self._Lx * self._Ly))[:, :, None]
+
     @staticmethod
-    def _build_charge_density_2d(positions: np.ndarray,
+    def _charge_density_exact(positions: np.ndarray,
                                   charges: np.ndarray,
                                   Nx: int,
                                   Ny: int,
@@ -703,6 +866,10 @@ class ESMCalculator:
         """
         Compute rho(G||, z) by Gaussian-smearing each atom in z and
         accumulating the 2-D structure factor in the xy plane.
+
+        The exact structure factor, O(N Nxy^2) in memory and O(N Nxy^2 Nz)
+        in time: since ADR-0072 a reference for the tests only
+        (``_build_charge_density_2d`` interpolates it).
 
         All atoms are processed simultaneously using NumPy broadcasting,
         eliminating the Python loop over atoms.
@@ -1128,7 +1295,30 @@ class ESMCalculator:
     #  Step 4: Forces                                                     #
     # ------------------------------------------------------------------ #
 
-    def _compute_forces(self,
+    def _compute_forces(self, positions, charges, V_Gz):
+        """Forces [eV/A], (N, 3): the exact gradient of the energy with the
+        density of ``_build_charge_density_2d`` (its assignment kept)::
+
+            F_I = -A dz sum_z sum_G Re[(d rho_I* / d R_I) V(G, z)]
+                = -q_I dz sum_z grad[w_I(r) g(z - Z_I)] . phi(r, z)
+
+        with phi(r, z) = Re sum_G f(G) D(G) V(G, z) exp(+i G.r) on the
+        assignment grid and w_I the ion's B-spline weights (ADR-0072; the
+        form of ``_forces_exact``, which is kept as the reference)."""
+        N = len(charges)
+        forces = np.zeros((N, 3))
+        asg = self._assign
+        if asg is None:
+            return forces
+        m = self._assign_mask
+        q = np.asarray(charges, dtype=float)[m]
+        g, dg = self._z_gaussians(np.asarray(positions, float)[m, 2])
+        fform = np.exp(-0.5 * (self._GX**2 + self._GY**2) * self.sigma**2)
+        out = asg.potential_at_ions(fform[:, :, None] * V_Gz, g, dg)
+        forces[m] = -(q * self._dz)[:, None] * out
+        return forces
+
+    def _forces_exact(self,
                          positions: np.ndarray,
                          charges: np.ndarray,
                          V_Gz: np.ndarray,
@@ -1498,14 +1688,9 @@ class ESMCalculator:
             ref_types = [key_cycle[i % len(key_cycle)] for i in range(N_ref)]
             ref_q = self._resolve_charges(ref_charges, ref_types)
 
-        rho_Gz_ref = self._build_charge_density_2d(
-            ref_pos, ref_q,
-            self.n_grid_xy, self.n_grid_xy, self.n_grid_z,
-            self._Lz, self._Lx, self._Ly, self.sigma,
-            self._z_grid, self._GX, self._GY,
-        )
-        area = self._Lx * self._Ly
-        rho_ref = rho_Gz_ref[0, 0, :].real * area   # [e/A]
+        # the planar average only (G|| = 0): sum_I q_I g(z - Z_I)
+        g, _ = self._z_gaussians(ref_pos[:, 2])
+        rho_ref = ref_q @ g                           # [e/A]
 
         return self._z_grid.copy(), (rho_slab - rho_ref)
 

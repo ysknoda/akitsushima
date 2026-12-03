@@ -347,7 +347,9 @@ def test_esm_charge_density_recovers_atom_position():
     positions = np.array([[rx, ry, rz]])
     charges = np.array([1.0])
 
-    rho_Gz = ESMCalculator._build_charge_density_2d(
+    # the exact structure factor (since ADR-0072 the reference; the
+    # B-spline path is checked in test_esm_bspline_assignment.py)
+    rho_Gz = ESMCalculator._charge_density_exact(
         positions, charges, Nx, Ny, Nz, Lz, Lx, Ly, sigma, z_grid, GX, GY)
     rho_real = (Nx * Ny) * np.fft.ifft2(rho_Gz, axes=(0, 1)).real
 

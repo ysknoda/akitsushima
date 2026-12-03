@@ -82,7 +82,11 @@ def test_buckingham_esm_forces_and_stress_are_energy_derivatives():
     fn = _fn()
     assert uses_esm(fn)
     _, F, S = fn(lat, pos, t)
-    assert np.abs(F.sum(axis=0)).max() < 1e-10
+    # ADR-0072: the B-spline assignment is translation invariant up to its
+    # interpolation error, as in PPPM: the in-plane net force is 3.3e-6
+    # eV/A here (1e-14 with the exact structure factor before), z stays 0
+    assert np.abs(F.sum(axis=0)).max() < 1e-5
+    assert abs(F.sum(axis=0)[2]) < 1e-10
     h = 1e-4
     for k, c in [(0, 0), (5, 2), (20, 1)]:
         p = pos.copy()
