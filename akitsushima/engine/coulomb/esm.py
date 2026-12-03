@@ -125,7 +125,10 @@ _GRID_ARRAYS = 4              # complex (Nxy, Nxy, Nz) arrays alive at once
 # 11 sigma below half the in-plane width, and the 4 sigma boundary margin.
 AUTO_SIGMA_WIDTH_FRACTION = 0.9   # 11 sigma <= 0.9 x W/2: 10 % in-plane shrink
 AUTO_SIGMA_GAP_FRACTION = 0.5     # 4 sigma <= half the vacuum gap
-AUTO_SIGMA_MAX = 1.5              # [A], the measured range
+# ADR-0073: cap 1.25 A.  Since the B-spline grid side (ADR-0072) the
+# real-space term dominates large cells at 1.5 A; 1.25 is never slower nor
+# larger in memory than 1.5 on the measured slabs (10^3 to 3 x 10^4 ions).
+AUTO_SIGMA_MAX = 1.25             # [A]
 SIGMA_WARN_BELOW = 0.25           # [A], below: > 0.1 meV/ion possible
 BOUNDARY_MARGIN_SIGMAS = 4.0
 REAL_SPACE_SIGMAS = 11.0
@@ -147,7 +150,7 @@ def _inplane_widths(lattice) -> Tuple[float, float]:
 def resolve_esm_sigma(lattice, positions, sigma="auto", warn: bool = True) -> float:
     """The Gaussian width [A] for point-charge ESM (ADR-0070).
 
-    ``'auto'``: min(0.9 W / 22, gap / 8, 1.5 A), with W the smaller
+    ``'auto'``: min(0.9 W / 22, gap / 8, 1.25 A), with W the smaller
     in-plane width (the real-space complement reaches 11 sigma and must
     stay within half of it) and gap = Lz/2 - max |z| of the atoms, slab
     centred at fractional z = 0 (4 sigma of margin to the boundary may use
@@ -1736,7 +1739,7 @@ class ESMCoulomb:
     there, which must fit in the in-plane half-width.
 
     ``sigma='auto'`` (default, ADR-0070) takes min(0.9 W / 22, gap / 8,
-    1.5 A) from the first cell (``resolve_esm_sigma``) and keeps it, with
+    1.25 A; ADR-0073) from the first cell (``resolve_esm_sigma``) and keeps it, with
     the grid, for the run; a new Lz resolves both again.
     """
 

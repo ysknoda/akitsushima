@@ -1,7 +1,7 @@
 """Automatic sigma for point-charge ESM, and ESM exclusion zones in
 Monte Carlo (ADR-0070).
 
-sigma = min(0.9 W / 22, gap / 8, 1.5 A): the point-charge result does not
+sigma = min(0.9 W / 22, gap / 8, 1.25 A; ADR-0073): the point-charge result does not
 depend on sigma, and with the auto grid of ADR-0069 a larger sigma is both
 cheaper and more accurate.  A Monte Carlo trial that puts an atom within
 4 sigma of the ESM boundary is rejected (infinite energy); it used to
@@ -43,12 +43,12 @@ def test_auto_sigma_takes_the_tightest_limit():
         5.0 / 8
     )
     # cap
-    assert resolve_esm_sigma(np.diag([60.0, 60.0, 60.0]), slab) == 1.5
+    assert resolve_esm_sigma(np.diag([60.0, 60.0, 60.0]), slab) == 1.25
     # explicit
     assert resolve_esm_sigma(np.diag([12.63, 12.63, 30.0]), slab, 0.7) == 0.7
     # a slab wrapped across fractional z = 1 is centred first
     wrapped = slab + np.array([0.0, 0.0, 30.0])
-    assert resolve_esm_sigma(np.diag([60.0, 60.0, 30.0]), wrapped) == 1.5
+    assert resolve_esm_sigma(np.diag([60.0, 60.0, 30.0]), wrapped) == 1.25
 
 
 def test_auto_sigma_warns_when_small_and_refuses_no_room():

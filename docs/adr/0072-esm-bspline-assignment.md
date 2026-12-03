@@ -169,4 +169,4 @@ cells at the auto sigma cap of 1.5 A (r_real 16.5 A): 4.3 of 5.1 s at
 ions, one call: sigma 1.5 5.3 s / 1.7 GB RSS, 1.0 3.3 s / 1.0 GB, 0.75
 3.8 s / 1.6 GB, 0.5 7.7 s / 3.3 GB.  The cap was set (ADR-0070) when the
 grid side was O(N Nxy^2); lowering it for large N would gain ~1.6x at
-10^4 ions.  Left as is (Q8).
+10^4 ions.  Left as is (Q8); done in ADR-0073 (cap 1.25 A, 0.4.0a23).
