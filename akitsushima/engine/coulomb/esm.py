@@ -789,16 +789,6 @@ class ESMCalculator:
     #  Step 2: Solve Poisson equation                                     #
     # ------------------------------------------------------------------ #
 
-    def _gpar_keys(self, gp: np.ndarray) -> np.ndarray:
-        """|G_par| rounded to 8 significant digits of its largest value, the
-        values the matrix path used for its kernels (kept so that results
-        agree with it to 1e-10; ADR-0043)."""
-        gmax = float(np.max(np.abs(gp)))
-        if gmax > 0.0:
-            scale = 10 ** (8 - int(np.floor(np.log10(gmax))) - 1)
-            return np.round(gp * scale) / scale
-        return gp.copy()
-
     def _solve_poisson_esm(self, rho_Gz, Gpar, z_grid, dz, Lz):
         """Poisson for every G_par != 0 by the O(Nz) recursions of
         ``_esm_apply`` (ADR-0043); G_par = 0 as before.  The matrix path,
@@ -806,7 +796,7 @@ class ESMCalculator:
         distinct |G_par| and is kept as the reference."""
         Nx, Ny, Nz = rho_Gz.shape
         K = _ESM_EV_PER_E2_ANG
-        g = self._gpar_keys(Gpar.ravel())
+        g = np.array(Gpar, dtype=float).ravel()
         X = np.ascontiguousarray(rho_Gz.reshape(-1, Nz))
         Y = _esm_apply(g, np.asarray(z_grid, float), float(dz), float(Lz),
                        _BC_CODE[self._bc], X, False)
@@ -835,8 +825,7 @@ class ESMCalculator:
         gx, gy = GX.ravel(), GY.ravel()
         rho = np.ascontiguousarray(rho_Gz.reshape(-1, Nz))
         Vf = V_ion.reshape(-1, Nz)
-        scale = 10 ** (8 - int(np.floor(np.log10(max(gp.max(), 1e-30)))) - 1)
-        k = np.round(gp * scale) / scale
+        k = np.array(gp, dtype=float)
         dGr = _esm_apply(k, np.asarray(self._z_grid, float), float(dz),
                          float(self._Lz), _BC_CODE[self._bc], rho, True)
         on = k >= 1e-10
@@ -901,7 +890,13 @@ class ESMCalculator:
             _rounded = np.round(gpar_flat * _scale) / _scale
         else:
             _rounded = gpar_flat.copy()
-        unique_gp, inv_idx = np.unique(_rounded, return_inverse=True)
+        _, inv_idx = np.unique(_rounded, return_inverse=True)
+        inv_idx = inv_idx.ravel()
+        # Kernels at the group's mean |G|, not at the rounded key: a key
+        # rounded to 8 digits moves in steps as the cell is strained
+        # (ADR-0072; members of a group differ by rounding errors only).
+        unique_gp = (np.bincount(inv_idx, weights=gpar_flat)
+                     / np.bincount(inv_idx))
 
         # Cache: gp_value -> G_mat (Nz, Nz)
         kernel_cache: dict = {}
@@ -1283,10 +1278,11 @@ class ESMCalculator:
         S2 = np.zeros((2, 2))
         _scale = 10 ** (8 - int(np.floor(np.log10(max(gp.max(), 1e-30)))) - 1)
         keys = np.round(gp * _scale) / _scale
-        for k in np.unique(keys):
+        for key in np.unique(keys):
+            idx = np.where(keys == key)[0]
+            k = float(np.mean(gp[idx]))   # not the rounded key (ADR-0072)
             if k < 1e-10:
                 continue
-            idx = np.where(keys == k)[0]
             dG = self._green_function_dmatrix(k, z[:, None], z[None, :],
                                               self._bc, Lz_h)
             r = rho[idx]                                      # (n, Nz)
