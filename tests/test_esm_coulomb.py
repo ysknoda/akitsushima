@@ -42,7 +42,7 @@ def test_point_charge_energy_is_gaussian_plus_erfc_complement(bc):
     q = np.array([1.0, -1.0])
     E = ESMCoulomb(bc, 0.5, 32, 512).compute(lat, pos, ["Na", "Cl"], q)[0]
     ref = REF_GAUSS[(bc, d)] + K * (-1.0) * erfc(d / (2 * 0.5)) / d
-    assert abs(E - ref) / 2 < 8e-3
+    assert abs(E - ref) / 2 < 1e-4
 
 
 def _mgo_slab(n=3, a=4.21, Lz=30.0, seed=1):

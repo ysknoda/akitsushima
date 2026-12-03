@@ -23,14 +23,18 @@ BC1  vacuum | slab | vacuum
      Both sides are vacuum (dielectric constant 1).
      Requires a charge-neutral slab (total charge = 0).
 
-BC2  vacuum | slab | metal
-     The right boundary (z = +Lz/2) is a perfect metal (image charges).
-     Supports charged slabs; models one electrode surface.
+BC2  metal | slab | metal
+     Both boundaries (z = +/- Lz/2) are grounded perfect metals
+     (parallel-plate capacitor).  Supports charged slabs and an applied
+     field (a bias between the plates).
 
-BC3  metal | slab | metal
-     Both boundaries are perfect metals (parallel-plate capacitor).
-     Supports charged slabs and external electric field; models
-     electrochemical cells.
+BC3  vacuum | slab | metal
+     The right boundary (z = +Lz/2) is a grounded perfect metal (back
+     gate).  Supports charged slabs.
+
+The names follow Otani & Sugino (2006) and Quantum ESPRESSO; before
+2026-09-26 akitsushima had bc2 and bc3 the other way round.  The medium
+starts at the cell boundary, z1 = Lz/2 in the paper's notation (ADR-0068).
 
 Charge density representation
 -------------------------------
@@ -47,7 +51,12 @@ After Fourier transform in x and y the density becomes separable:
 Numerical grid
 ---------------
 xy plane  : regular N_gxy x N_gxy FFT grid (default 64).
-z axis    : uniform N_gz points covering [-Lz/2, +Lz/2] (default 256).
+z axis    : uniform N_gz points covering [-Lz/2, +Lz/2) (default 256).
+
+G|| = 0 is evaluated in closed form, and G|| != 0 carries the cusp
+correction of _cusp_coeff, so that the z grid enters only beyond O(dz^2)
+(ADR-0068: within 0.01 meV per ion of the paper's Appendix B Ewald sum at
+n_grid_z 512, against 5-70 meV before).
 
 Interface with other solvers
 -----------------------------
@@ -64,10 +73,9 @@ update_geometry(lattice, positions, atom_types)
     Rebuild the charge-density grid after insertion/deletion (GCMC).
 get_potential_profile()
     Return the planar-averaged electrostatic potential V(z) [eV].
-work_function(e_fermi=0.0)
-    Vacuum level - Fermi level (BC2/BC3 only) [eV].
-surface_dipole_correction()
-    Dipole-layer correction energy [eV] (BC1 only).
+vacuum_levels()
+    Planar-averaged potential at z = -Lz/2 and +Lz/2 [eV]: the vacuum
+    level on a vacuum side, the electrode potential on a metal side.
 
 Integration notes
 ------------------
@@ -81,7 +89,7 @@ import warnings
 from typing import Optional, Tuple, Union
 
 import numpy as np
-from scipy.integrate import cumulative_trapezoid
+from scipy.special import erf, erfc
 
 from ...constants import K_E
 
@@ -91,9 +99,12 @@ from ...constants import K_E
 _ESM_EV_PER_E2_ANG = K_E
 
 
-def _trapz_mean(f, dx):
-    """Trapezoid-rule mean of samples f spaced dx over their full span."""
-    return float(np.trapezoid(f, dx=dx) / (dx * (len(f) - 1)))
+def _smooth_abs(u, s):
+    """|u| convolved with a normalised Gaussian of standard deviation s,
+    i.e. E|u + X| for X ~ N(0, s^2) (ADR-0068): the G|| = 0 Green
+    function's |z - z'| seen by a Gaussian charge."""
+    return (u * erf(u / (np.sqrt(2.0) * s))
+            + s * np.sqrt(2.0 / np.pi) * np.exp(-0.5 * (u / s) ** 2))
 
 
 class ESMCalculator:
@@ -420,6 +431,16 @@ class ESMCalculator:
                       need_stress: bool = True,
                       ) -> Tuple[float, np.ndarray, np.ndarray]:
         """Main ESM pipeline: density -> potential -> energy/forces/stress."""
+        if self._bc == "_vv":
+            Q = float(np.sum(self._charges))
+            if abs(Q) > 1e-6:
+                # Otani & Sugino (2006) p. 4: bc1 holds for neutral systems
+                # only; a net charge leaves a field at infinity and an
+                # energy that grows with Lz (ADR-0068: was a warning).
+                raise ValueError(
+                    f"ESM bc1 (vacuum | slab | vacuum) needs a neutral cell; "
+                    f"the net charge is {Q:+.6f} e.  Use bc2 or bc3 (an "
+                    f"electrode carries the counter-charge).")
 
         Lz = self._Lz
         Nx = Ny = self.n_grid_xy
@@ -591,17 +612,11 @@ class ESMCalculator:
         Y = _esm_apply(g, np.asarray(z_grid, float), float(dz), float(Lz),
                        _BC_CODE[self._bc], X, False)
         on = g >= 1e-10
-        pref = np.where(on, 2.0 * np.pi / np.where(on, g, 1.0) * dz * K, 0.0)
-        V_Gz = (pref[:, None] * Y).reshape(Nx, Ny, Nz)
-        bc = self._bc
-        rho_z0 = rho_Gz[0, 0, :].real
-        V_z0 = self._solve_gpar0(rho_z0, z_grid, dz, Lz, bc)
-        V_Gz[0, 0, :] = V_z0 * K
-        if self.external_field != 0.0:
-            self._V_ext0 = (V_z0 - self._solve_gpar0(rho_z0, z_grid, dz, Lz, bc,
-                                                     field_on=False)) * K
-        else:
-            self._V_ext0 = np.zeros_like(V_z0)
+        two_pi_K = np.where(on, 2.0 * np.pi / np.where(on, g, 1.0) * K, 0.0)
+        C = self._cusp_coeff(g)[0]
+        V_Gz = ((two_pi_K * dz)[:, None] * Y
+                - (two_pi_K * C)[:, None] * X).reshape(Nx, Ny, Nz)
+        self._set_gpar0(V_Gz, z_grid)
         return V_Gz
 
     def _compute_stress(self, rho_Gz, V_Gz, Gpar, GX, GY, lattice, dz):
@@ -628,7 +643,9 @@ class ESMCalculator:
         on = k >= 1e-10
         ks = np.where(on, k, 1.0)
         t1 = (np.conj(rho) * Vf).real.sum(axis=1) * (-1.0 / ks - 2.0 * ks * sig**2)
-        t2 = (np.conj(rho) * dGr).real.sum(axis=1) * K * (2.0 * np.pi / ks) * dz
+        dC = self._cusp_coeff(k)[1]
+        t2 = ((np.conj(rho) * dGr).real.sum(axis=1) * dz
+              - (np.abs(rho) ** 2).sum(axis=1) * dC) * K * (2.0 * np.pi / ks)
         w = np.where(on, 0.5 * area * dz * (t1 + t2) / ks, 0.0)
         S2 = np.zeros((2, 2))
         S2[0, 0] = np.sum(w * gx ** 2)
@@ -661,7 +678,7 @@ class ESMCalculator:
         (NzxNz) Green-function kernel.  This replaces the O(Nx.Ny.Nz^2)
         triple loop with O(N_unique.Nz^2) matrix products.
 
-        G|| = 0 is treated by the 1-D Poisson solver _solve_gpar0.
+        G|| = 0 is the closed form of _set_gpar0 (ADR-0068).
 
         Returns
         -------
@@ -708,21 +725,13 @@ class ESMCalculator:
             flat_idx = np.where(inv_idx == uid)[0]          # (N_same,)
             rho_batch = rho_Gz.reshape(-1, Nz)[flat_idx, :].T   # (Nz, N_same)
             prefactor = (2.0 * np.pi / gp) * dz * K
-            V_batch = prefactor * (G_mat @ rho_batch)    # (Nz, N_same)
+            C = self._cusp_coeff(np.array([gp]))[0][0]
+            V_batch = (prefactor * (G_mat @ rho_batch)
+                       - (2.0 * np.pi / gp) * K * C * rho_batch)
             V_Gz.reshape(-1, Nz)[flat_idx, :] = V_batch.T
 
-        # G|| = 0: 1-D Poisson
-        rho_z0 = rho_Gz[0, 0, :].real
-        V_z0 = self._solve_gpar0(rho_z0, z_grid, dz, Lz, bc)
-        V_Gz[0, 0, :] = V_z0 * K
-        # The applied field's own potential, in the solver's gauge: the
-        # energy counts it once (not halved like the ions' mutual term).
-        if self.external_field != 0.0:
-            self._V_ext0 = (V_z0 - self._solve_gpar0(rho_z0, z_grid, dz, Lz, bc,
-                                                     field_on=False)) * K
-        else:
-            self._V_ext0 = np.zeros_like(V_z0)
-
+        # G|| = 0: closed form (ADR-0068)
+        self._set_gpar0(V_Gz, z_grid)
         return V_Gz
 
     @staticmethod
@@ -780,113 +789,98 @@ class ESMCalculator:
 
         return G_mat
 
-    def _solve_gpar0(self,
-                      rho_z: np.ndarray,
-                      z_grid: np.ndarray,
-                      dz: float,
-                      Lz: float,
-                      bc: str,
-                      field_on: bool = True,
-                      ) -> np.ndarray:
-        """
-        Solve the 1-D Poisson equation for the G|| = 0 component.
+    def _v0_at(self, z: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """G|| = 0 (planar-averaged) potential [eV] at the points z [A]:
+        (ions, applied field), in closed form (ADR-0068).
 
-        d^2V/dz^2 = -4pi rho(z)
+        Each ion is a Gaussian of standard deviation sigma; with the 1-D
+        Green functions of Otani & Sugino (2006) for G|| = 0 (z1 = Lz/2,
+        per unit area, times K / A)::
 
-        Boundary conditions
-        --------------------
-        bc1 (_vv): E = 0 at z = -Lz/2 (and at +Lz/2 for a neutral slab).
-             Requires int rho dz = 0  (charge neutrality).
-        bc3 (_vm): E = 0 at z = -Lz/2 (vacuum), V = 0 at z = +Lz/2 (metal
-             ground).  Supports net charge.
-        bc2 (_mm): V equal at z = +/-Lz/2 (metal at both ends).
-             External field E_ext added as linear potential.
+            bc1 vacuum|vacuum  G0 = -2 pi |z - z'|
+            bc3 vacuum|metal   G0 = 4 pi (z1 - max(z, z'))
+            bc2 metal|metal    G0 = 4 pi (z1 - z_>)(z1 + z_<) / (2 z1)
 
-        Parameters
-        ----------
-        rho_z  : (Nz,) charge density on z grid [e/A^3]
-        z_grid : (Nz,) z coordinates [A]
-        dz     : grid spacing [A]
-        Lz     : cell length along z [A]
-        bc     : boundary condition string
+        |z - z'| becomes _smooth_abs and the linear terms are unchanged by
+        the convolution.  bc1 is in the gauge V(-inf) + V(+inf) = 0 (the
+        vacuum levels, +/- 2 pi K p / A for a dipole p per cell); bc2 and
+        bc3 put V = 0 on the electrode(s) at z = +/- z1 (the paper's
+        reference).  Bug-fix note: this was a numerical double
+        integration of the grid density, whose integration constants were
+        fixed at the last grid point Lz/2 - dz instead of the electrode at
+        Lz/2 -- an energy offset first order in dz for a charged slab
+        (-68 meV for one +2 ion in bc3 at n_grid_z 512), which entered
+        GCMC insertion energies.
 
-        Returns
-        -------
-        V_z : (Nz,) electrostatic potential [eV/e] (before K multiplication)
+        The applied field adds -E z (bc2, zero at mid-cell, a bias E Lz
+        between the plates) or -E (z - z1) (bc3); bc1 takes none."""
+        z = np.asarray(z, dtype=float)
+        q = np.asarray(self._charges, dtype=float)
+        Z = np.asarray(self.positions, dtype=float)[:, 2]
+        m = q != 0.0
+        q, Z = q[m], Z[m]
+        s = self.sigma
+        z1 = 0.5 * self._Lz
+        acc = np.zeros_like(z)
+        for k in range(0, len(q), 1024):
+            qc, Zc = q[k:k + 1024], Z[k:k + 1024]
+            acc -= 2.0 * np.pi * (qc[:, None]
+                                  * _smooth_abs(z[None, :] - Zc[:, None], s)).sum(axis=0)
+        Q, P = float(q.sum()), float((q * Z).sum())
+        if self._bc == "_vm":
+            acc += 4.0 * np.pi * z1 * Q - 2.0 * np.pi * (z * Q + P)
+        elif self._bc == "_mm":
+            acc += 2.0 * np.pi * z1 * Q - 2.0 * np.pi * z * P / z1
+        V_ion = _ESM_EV_PER_E2_ANG * acc / (self._Lx * self._Ly)
+        E = self.external_field
+        if self._bc == "_mm":
+            V_ext = -E * z
+        elif self._bc == "_vm":
+            V_ext = -E * (z - z1)
+        else:
+            V_ext = np.zeros_like(z)
+        return V_ion, V_ext
 
-        Precision note
-        ---------------
-        Both integrations use ``scipy.integrate.cumulative_trapezoid``
-        (O(dz^2) global error) rather than a plain ``np.cumsum`` Riemann
-        sum (O(dz) global error, i.e. only linear convergence with grid
-        refinement). An earlier version used the plain Riemann sum here;
-        verified by direct finite-difference force checks that this was
-        the dominant source of a slowly-converging (linear in dz, not the
-        expected quadratic) discrepancy between the analytic and
-        finite-difference z-force for the G||=0 (planar-averaged)
-        contribution -- doubling ``n_grid_z`` roughly halved the residual
-        rather than quartering it, the signature of a first-order
-        quadrature. The (much smaller) G||!=0 contributions do not go
-        through this cumulative integration and were not affected.
-        """
-        # The field here is in the Gaussian units of V_z (e/A^2, multiplied
-        # by K = e^2/(4 pi eps0) = 14.40 eV A later); the user's field is
-        # in V/A.  Bug-fix note (ADR-0003 T6, E2): it was added unconverted,
-        # so the applied field came out K = 14.40 times too strong.
-        E_ext = (self.external_field / _ESM_EV_PER_E2_ANG      # [e/A^2]
-                 if field_on else 0.0)
+    def _set_gpar0(self, V_Gz: np.ndarray, z_grid: np.ndarray) -> None:
+        """Fill V_Gz[0, 0, :] with the closed-form G|| = 0 potential and
+        keep the applied field's part in self._V_ext0 (the energy counts
+        it once, not halved like the ions' mutual term)."""
+        V_ion, V_ext = self._v0_at(z_grid)
+        V_Gz[0, 0, :] = V_ion + V_ext
+        self._V_ext0 = V_ext
 
-        # First integration: E_z(z) = 4 pi int_{z_min}^{z} rho dz' + C1
-        # E = -dV/dz and d2V/dz2 = -4 pi rho give dE/dz = +4 pi rho.
-        # Bug-fix note (ADR-0003 T6, E3): the sign was negative, which
-        # reversed the whole planar-average (G|| = 0) energy -- the pair
-        # energies were off by twice their capacitor term, growing with
-        # the dipole length (1.68 eV for a +-1 pair 3 A apart along z).
-        E_field = 4.0 * np.pi * cumulative_trapezoid(rho_z, dx=dz, initial=0.0)   # (Nz,)
+    def _cusp_coeff(self, k: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """C(G) = dz coth(G dz / 2) - 2 / G and dC/dG for |G| = k > 0
+        (zero where k < 1e-10): the z-grid cusp correction (ADR-0068).
 
-        if bc == '_vv':
-            # BC1: open at both ends (C1 = 0, see below)
-            Q_total = float(np.sum(rho_z) * dz)
-            if abs(Q_total) > 1e-4:
-                warnings.warn(
-                    f"ESM BC1: slab is not charge-neutral "
-                    f"(int rho dz = {Q_total:.3f} e/A^2).  "
-                    "BC1 requires int rho dz = 0; consider using BC2 or BC3.",
-                    UserWarning, stacklevel=3)
-            # open boundary: E(z_min) = 0 by construction, and E(z_max) =
-            # 4 pi Q = 0 for a neutral slab.  (Was: minus the cell mean of
-            # E, a spurious uniform field proportional to the dipole.)
-
-        elif bc == '_vm':
-            # vacuum | slab | metal at +Lz/2: no field at the vacuum end,
-            # E(z_min) = 0, which the integral from z_min already gives; the
-            # metal takes whatever field the net charge needs.  (Was: the
-            # field averaged over the right 1/8 of the cell set to zero --
-            # wrong at the metal, where a charged slab induces a field.)
-            E_field += E_ext
-
-        elif bc == '_mm':
-            # metal | slab | metal: both plates at the same potential, i.e.
-            # int E dz = 0 over the cell, plus the applied field.  (Was:
-            # the fields averaged over the two outer 1/8 of the cell.)
-            E_field -= _trapz_mean(E_field, dz)
-            E_field += E_ext
-
-        # Second integration: V(z) = -int E_z dz + C2
-        V_z = -cumulative_trapezoid(E_field, dx=dz, initial=0.0)
-
-        # Fix integration constant C2 based on BC
-        if bc == '_vv':
-            # Zero-mean potential (arbitrary gauge)
-            V_z -= float(np.mean(V_z))
-        elif bc == '_vm':
-            # V = 0 at right boundary (metal)
-            V_z -= V_z[-1]
-        elif bc == '_mm':
-            # V = 0 at both metal walls -> set to average of endpoints
-            V_z -= (V_z[0] + V_z[-1]) / 2.0
-
-        return V_z
+        The kernels' bulk term exp(-G |z - z'|) has a cusp at z = z'; on
+        the uniform grid sum_j dz exp(-G |z_i - z_j|) rho_j exceeds the
+        integral by C(G) rho(z_i) (Euler-Maclaurin: the kernel's slope
+        jumps by -2 G there, the O(dz^2) term is G dz^2 / 6 rho, and for
+        a constant rho the sum is exactly dz coth(G dz / 2)).  bc2's
+        kernel has the same total jump, -2 G (its exp(-G (2 Lz - |u|))
+        term and the 1 / (1 - exp(-2 G Lz)) factor cancel there), and the
+        image terms are smooth.  So V(G, z) -= K (2 pi / G) C(G) rho(G, z):
+        it removes the O(dz^2) error of each ion's own term and of pairs
+        alike (MgO slab, 72 ions, n_grid_z 512: 0.76 meV per ion left by
+        a self-term-only correction, 0.008 with this), and as a symmetric
+        quadratic form it keeps the forces exact derivatives."""
+        k = np.asarray(k, dtype=float)
+        dz = self._dz
+        on = k >= 1e-10
+        ks = np.where(on, k, 1.0)
+        x = ks * dz
+        small = x < 1e-2
+        xs = np.where(small, x, 1.0)
+        xl = np.where(small, 1.0, x)
+        # x coth(x / 2) - 2 and its series for small x (no cancellation)
+        C_ser = dz * (xs / 6.0 - xs ** 3 / 360.0 + xs ** 5 / 15120.0)
+        C_dir = dz / np.tanh(0.5 * xl) - 2.0 / (xl / dz)
+        dC_ser = dz * dz * (1.0 / 6.0 - xs ** 2 / 120.0 + xs ** 4 / 3024.0)
+        dC_dir = -0.5 * dz * dz / np.sinh(0.5 * xl) ** 2 + 2.0 / (xl / dz) ** 2
+        C = np.where(on, np.where(small, C_ser, C_dir), 0.0)
+        dC = np.where(on, np.where(small, dC_ser, dC_dir), 0.0)
+        return C, dC
 
     # ------------------------------------------------------------------ #
     #  Step 3: Energy                                                     #
@@ -1098,7 +1092,9 @@ class ESMCalculator:
                                               self._bc, Lz_h)
             r = rho[idx]                                      # (n, Nz)
             t1 = (np.conj(r) * Vf[idx]).real.sum(axis=1) * (-1.0 / k - 2.0 * k * sig**2)
-            t2 = (np.conj(r) * (r @ dG.T)).real.sum(axis=1) * K * (2.0 * np.pi / k) * dz
+            dC = self._cusp_coeff(np.array([k]))[1][0]
+            t2 = ((np.conj(r) * (r @ dG.T)).real.sum(axis=1) * dz
+                  - (np.abs(r) ** 2).sum(axis=1) * dC) * K * (2.0 * np.pi / k)
             w = 0.5 * area * dz * (t1 + t2) / k                # per G
             S2[0, 0] += np.sum(w * gx[idx] ** 2)
             S2[1, 1] += np.sum(w * gy[idx] ** 2)
@@ -1199,15 +1195,15 @@ class ESMCalculator:
         if n_win % 2 == 0:
             n_win += 1
 
-        # Rectangular window kernel (normalised), zero-padded to Nz
-        kernel = np.zeros(Nz)
+        # z is not periodic under ESM: pad with the edge values (the
+        # potential is flat or linear in the medium-side vacuum) instead
+        # of wrapping one boundary onto the other (ADR-0068: the FFT
+        # convolution used here mixed the two vacuum levels, which differ
+        # by the dipole step).
+        n_win = min(n_win, 2 * (Nz // 2) - 1)
         half = n_win // 2
-        kernel[:half + 1] = 1.0 / n_win
-        kernel[Nz - half:] = 1.0 / n_win    # wrap-around tail
-
-        # Convolution via FFT
-        V_macro = np.fft.ifft(np.fft.fft(V_z) * np.fft.fft(kernel)).real
-
+        V_pad = np.pad(V_z, half, mode="edge")
+        V_macro = np.convolve(V_pad, np.full(n_win, 1.0 / n_win), mode="valid")
         return z_g.copy(), V_macro
 
     def charge_density_profile(self) -> Tuple[np.ndarray, np.ndarray]:
@@ -1233,23 +1229,19 @@ class ESMCalculator:
         rho_z = self._rho_Gz[0, 0, :].real * area   # [e/A] (charge per A)
         return self._z_grid.copy(), rho_z
 
-    def work_function(self, e_fermi: float = 0.0) -> float:
-        """
-        Compute the work function phi = V_vacuum - E_Fermi [eV].
+    def vacuum_levels(self) -> Tuple[float, float]:
+        """Planar-averaged potential [eV] at z = -Lz/2 and +Lz/2, in
+        closed form (ADR-0068).
 
-        The vacuum level is estimated by extrapolating the macroscopic
-        average potential into the vacuum region using a linear fit.
-        For BC2 / BC3 the metal boundary potential is used as a reference.
-        For BC1 the average of the macroscopic potential in both vacuum
-        wings is used.
-
-        Parameters
-        ----------
-        e_fermi : Fermi energy [eV].  Default 0.0.
-
-        Returns
-        -------
-        phi : float [eV]
+        On a vacuum side it is the vacuum level (the potential is flat
+        beyond the slab with no applied field); on a metal side, the
+        electrode potential (0, or -/+ E Lz / 2 for bc2 with a field E).
+        bc1 is in the gauge where the two vacuum levels are +/- 2 pi K p / A
+        (p the dipole per cell), so their difference is the dipole step and
+        no dipole correction is needed (Otani & Sugino 2006, p. 4).  This
+        replaces work_function(), which needs a Fermi level that point
+        charges do not have, and surface_dipole_correction(), which
+        corrected a periodic-image dipole that bc1 does not have.
 
         Raises
         ------
@@ -1257,82 +1249,11 @@ class ESMCalculator:
         """
         if self._V_z is None:
             raise RuntimeError(
-                "ESMCalculator.work_function(): call compute first.")
-
-        # Use macroscopic average to suppress atomic-scale oscillations
-        _, V_mac = self.macroscopic_average()
-        Nz = len(V_mac)
-        n_win = max(Nz // 10, 1)
-
-        if self._bc == '_vm':
-            # Vacuum is on the left side (z ~= -Lz/2); fit linear trend
-            V_left = V_mac[:n_win]
-            z_left = self._z_grid[:n_win]
-            # Linear fit to extrapolate to z = -Lz/2
-            if len(z_left) >= 2:
-                slope, intercept = np.polyfit(z_left, V_left, 1)
-                V_vac = float(intercept + slope * self._z_grid[0])
-            else:
-                V_vac = float(np.mean(V_left))
-
-        elif self._bc == '_mm':
-            # Both walls are metal at V = 0 by construction
-            V_vac = 0.0
-
-        else:  # bc1
-            # Average both vacuum wings (left and right)
-            V_L = float(np.mean(V_mac[:n_win]))
-            V_R = float(np.mean(V_mac[-n_win:]))
-            V_vac = (V_L + V_R) / 2.0
-
-        return float(V_vac - e_fermi)
-
-    def surface_dipole_correction(self) -> float:
-        """
-        Compute the dipole correction energy for BC1 (vacuum | slab | vacuum).
-
-        The correction accounts for the artificial electric field arising
-        from the periodic image dipole and is given by:
-
-            E_dip = -(mu_z / Lz) x E_macro
-
-        where mu_z = int z rho(z) dz is the dipole moment per unit area and
-        E_macro is the macroscopic field.
-
-        Returns
-        -------
-        E_dip : float [eV]
-
-        Notes
-        -----
-        For BC2 and BC3, the metal boundaries naturally screen the dipole;
-        this correction is only needed for BC1.
-        """
-        if self._bc != '_vv':
-            return 0.0
-        if self._V_z is None:
-            raise RuntimeError(
-                "ESMCalculator.surface_dipole_correction(): call compute first.")
-
-        z_g = self._z_grid
-        rho_z = self._rho_Gz[0, 0, :].real if self._rho_Gz is not None \
-            else np.zeros_like(z_g)
-        dz = self._dz
-        Lz = self._Lz
-        area = self._Lx * self._Ly
-
-        # Dipole moment per unit area [e.A/A^2]
-        mu_z = float(np.sum(z_g * rho_z) * dz)
-
-        # Macroscopic field: difference of vacuum potentials on two sides
-        Nz = len(self._V_z)
-        n_win = max(Nz // 8, 1)
-        V_L = float(np.mean(self._V_z[:n_win]))
-        V_R = float(np.mean(self._V_z[-n_win:]))
-        E_mac = (V_R - V_L) / Lz    # [eV/A]
-
-        E_dip = -mu_z * E_mac * area * _ESM_EV_PER_E2_ANG
-        return float(E_dip)
+                "ESMCalculator.vacuum_levels(): call compute first.")
+        h = 0.5 * self._Lz
+        V_ion, V_ext = self._v0_at(np.array([-h, h]))
+        V = V_ion + V_ext
+        return float(V[0]), float(V[1])
 
     def electron_density_difference(self,
                                      ref_positions: np.ndarray,
@@ -1410,10 +1331,8 @@ class ESMCalculator:
         print(f"    V(z) range    = [{V_z.min():.3f}, {V_z.max():.3f}] eV")
         print(f"    V_macro range = [{V_mac.min():.3f}, {V_mac.max():.3f}] eV")
         print(f"    rho_i(z) integral = {float(np.sum(rho_z) * self._dz):.3f} e/A^2")
-        if self._bc in ('_vm', '_mm'):
-            print(f"    Work function = {self.work_function():.3f} eV")
-        if self._bc == '_vv':
-            print(f"    Dipole corr.  = {self.surface_dipole_correction():.4f} eV")
+        v_l, v_r = self.vacuum_levels()
+        print(f"    V(-Lz/2), V(+Lz/2) = {v_l:.4f}, {v_r:.4f} eV")
 
 
 # ---------------------------------------------------------------------------
@@ -1468,8 +1387,6 @@ class ESMCoulomb:
         return E + e2, F + f2, (S + s2 if need_stress else None)
 
     def _real_space(self, lattice, pos, q):
-        from scipy.special import erfc
-
         N = len(pos)
         F = np.zeros((N, 3))
         S = np.zeros((3, 3))

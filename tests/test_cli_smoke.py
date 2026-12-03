@@ -460,7 +460,9 @@ def test_cmd_esm_smoke(tmp_path):
     yaml_path = tmp_path / "esm.yaml"
     _write_yaml(yaml_path, cfg)
     assert cmd_esm(_ns(yaml_path)) == 0
-    assert (tmp_path / "esm_out" / "work_function.txt").is_file()
+    text = (tmp_path / "esm_out" / "vacuum_level.txt").read_text()
+    assert "V_left_eV" in text and "V_right_eV" in text
+    assert not (tmp_path / "esm_out" / "work_function.txt").exists()
 
 
 def test_cmd_phonon_smoke(tmp_path, al_poscar, small_cell_ok):

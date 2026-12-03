@@ -289,6 +289,17 @@
 > `reaction_rate` needs `initial_positions`, and `tsa` takes the initial
 > state from the IRC or `poscar_initial` (`E_init` is refused).
 >
+> 0.4.0a18 (ADR-0068): ESM checked against Otani & Sugino (2006).  The
+> G|| = 0 potential is in closed form with the electrode at Lz/2 (a
+> charged bc2 / bc3 cell was off by up to 68 meV, first order in dz, in
+> GCMC insertion energies too), and a cusp correction removes the z-grid
+> error of exp(-G|z - z'|) (17 meV per ion in an MgO slab at n_grid_z
+> 512; now 0.008): absolute ESM energies change.  **Breaking**: bc1
+> refuses a net charge; `ESMCalculator.work_function()` and
+> `surface_dipole_correction()` are gone (`vacuum_levels()` replaces
+> them), and `esm` writes `vacuum_level.txt` instead of
+> `work_function.txt`.
+>
 > 0.4.0a3 (ADR-0053): FIRE gives the 9 cell coordinates a mass,
 > `relax.fire_cell_mass` (default `auto` = N^(1/3)), so the cell no longer
 > sets FIRE's time step in large cells: a 108864-atom GeSn SW cell that
@@ -433,8 +444,12 @@ With ESM the slab is centred at fractional z = 0 (the medium starts at
 fractional z = 1/2), as in Quantum ESPRESSO.  relax may relax only a_x and
 b_y; NPT only with `cell_dof: xy` or `xy_iso` at P = 0 (ADR-0036) and
 kappa refuses ESM; phonon needs supercell [N, N, 1]; gcmc
-inserts charged species only with bc2 / bc3.  The z-grid error is
-O(dz^2 q^2): ~20 meV per +-1 ion at dz = 0.125 A, 1.3 at dz = 0.031 A.
+inserts charged species only with bc2 / bc3, and bc1 refuses a net
+charge.  The energy agrees with the closed-form Ewald sum of Otani &
+Sugino (PRB 73, 115407, App. B) within 0.01 meV per ion at n_grid_z 512
+and 0.1 at 256, forces within ~3e-6 eV/A (ADR-0068).  The `esm` command
+writes the potential at z = -/+ Lz/2 (vacuum level or electrode) to
+`vacuum_level.txt`.
 
 **Machine-learning potentials**
 - `ELMModel` — Extreme Learning Machine (single hidden layer)
