@@ -40,7 +40,8 @@ quadratic in n_grid_xy.
 3. **Q3** in-plane target dxy = max(|a|, |b|) / n_grid_xy <= 1.0 sigma,
    rounded up to an FFT-friendly size (scipy.fft.next_fast_len).
 4. **Q4** sigma's default (0.5 A) is unchanged: it also sets the
-   real-space reach 11 sigma and the 4 sigma boundary margin.
+   real-space reach 11 sigma and the 4 sigma boundary margin.  (Revisited in ADR-0070:
+   `sigma: auto` for ESMCoulomb.)
 5. **Q5** auto values are resolved from the first cell and kept for the
    run (a grid change mid-run would make the energy jump); a cell that
    stretches an auto in-plane spacing past 1.25 x its target warns once.

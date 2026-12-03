@@ -113,6 +113,65 @@ MEMORY_WARN_BYTES = 2.0e9
 _GRID_ARRAYS = 4              # complex (Nxy, Nxy, Nz) arrays alive at once
 
 
+# ADR-0070: automatic sigma for point charges (ESMCoulomb), where the
+# result does not depend on sigma.  With the auto grid the cost goes as
+# ~sigma^-3 and the error drops with sigma (288 ions: 0.5 A 229 ms, +0.053
+# meV/ion; 1.1 A 54 ms, +0.002), within two limits: the real-space reach
+# 11 sigma below half the in-plane width, and the 4 sigma boundary margin.
+AUTO_SIGMA_WIDTH_FRACTION = 0.9   # 11 sigma <= 0.9 x W/2: 10 % in-plane shrink
+AUTO_SIGMA_GAP_FRACTION = 0.5     # 4 sigma <= half the vacuum gap
+AUTO_SIGMA_MAX = 1.5              # [A], the measured range
+SIGMA_WARN_BELOW = 0.25           # [A], below: > 0.1 meV/ion possible
+BOUNDARY_MARGIN_SIGMAS = 4.0
+REAL_SPACE_SIGMAS = 11.0
+
+
+class ESMBoundaryError(ValueError):
+    """An atom within 4 sigma of the ESM boundary at +/- Lz/2 (ADR-0008).
+    Monte Carlo moves treat it as an infinite energy, i.e. a rejected
+    trial (ADR-0070); elsewhere it stops the run as before."""
+
+
+def _inplane_widths(lattice) -> Tuple[float, float]:
+    lattice = np.asarray(lattice, dtype=float)
+    V = abs(np.linalg.det(lattice))
+    return (V / np.linalg.norm(np.cross(lattice[1], lattice[2])),
+            V / np.linalg.norm(np.cross(lattice[2], lattice[0])))
+
+
+def resolve_esm_sigma(lattice, positions, sigma="auto", warn: bool = True) -> float:
+    """The Gaussian width [A] for point-charge ESM (ADR-0070).
+
+    ``'auto'``: min(0.9 W / 22, gap / 8, 1.5 A), with W the smaller
+    in-plane width (the real-space complement reaches 11 sigma and must
+    stay within half of it) and gap = Lz/2 - max |z| of the atoms, slab
+    centred at fractional z = 0 (4 sigma of margin to the boundary may use
+    half of it).  A number is used as given."""
+    if not _is_auto(sigma):
+        return float(sigma)
+    lattice = np.asarray(lattice, dtype=float)
+    W = min(_inplane_widths(lattice))
+    Lz = float(lattice[2, 2])
+    z = np.asarray(positions, dtype=float)[:, 2] if len(positions) else np.zeros(1)
+    z = z - Lz * np.round(z / Lz)
+    gap = 0.5 * Lz - float(np.max(np.abs(z)))
+    s = min(AUTO_SIGMA_WIDTH_FRACTION * W / (2.0 * REAL_SPACE_SIGMAS),
+            AUTO_SIGMA_GAP_FRACTION * gap / BOUNDARY_MARGIN_SIGMAS,
+            AUTO_SIGMA_MAX)
+    if s <= 0.0:
+        raise ESMBoundaryError(
+            f"ESM: no room for the Gaussians (vacuum gap {gap:.2f} A, in-plane "
+            f"width {W:.2f} A); centre the slab at fractional z = 0.")
+    if warn and s < SIGMA_WARN_BELOW:
+        warnings.warn(
+            f"ESM: sigma = auto gives {s:.3f} A (< {SIGMA_WARN_BELOW} A; limited by "
+            f"the in-plane width {W:.2f} A or the vacuum gap {gap:.2f} A); the "
+            f"energy may be off by more than 0.1 meV per ion.  Enlarge the "
+            f"cell or the vacuum, or set sigma explicitly.",
+            UserWarning, stacklevel=3)
+    return float(s)
+
+
 def _is_auto(v) -> bool:
     return v is None or (isinstance(v, str) and v.strip().lower() == "auto")
 
@@ -490,10 +549,10 @@ class ESMCalculator:
         positions = np.asarray(positions, dtype=float).copy()
         Lz = float(lattice[2, 2])
         positions[:, 2] -= Lz * np.round(positions[:, 2] / Lz)
-        margin = 4.0 * self.sigma
+        margin = BOUNDARY_MARGIN_SIGMAS * self.sigma
         if positions.size and np.max(np.abs(positions[:, 2])) > Lz / 2 - margin:
             k = int(np.argmax(np.abs(positions[:, 2])))
-            raise ValueError(
+            raise ESMBoundaryError(
                 f"ESM: atom {k} is at z = {positions[k, 2]:+.3f} A, within "
                 f"4 sigma = {margin:.2f} A of the boundary at +/- Lz/2 = "
                 f"{Lz / 2:.2f} A.  Centre the slab at fractional z = 0 (the "
@@ -1470,6 +1529,10 @@ class ESMCoulomb:
     summed with the minimum image in x and y only (z is not periodic).
     erfc(r / 2 sigma) < 1e-7 beyond r = 11 sigma, so the pair sum is cut
     there, which must fit in the in-plane half-width.
+
+    ``sigma='auto'`` (default, ADR-0070) takes min(0.9 W / 22, gap / 8,
+    1.5 A) from the first cell (``resolve_esm_sigma``) and keeps it, with
+    the grid, for the run; a new Lz resolves both again.
     """
 
     kind = "esm"
@@ -1479,24 +1542,37 @@ class ESMCoulomb:
         """(n_grid_xy, n_grid_z) in use, or None before the first call."""
         return None if self._esm is None else (self._esm.n_grid_xy, self._esm.n_grid_z)
 
-    def __init__(self, bc="bc1", sigma=0.5, n_grid_xy="auto", n_grid_z="auto",
+    def __init__(self, bc="bc1", sigma="auto", n_grid_xy="auto", n_grid_z="auto",
                  external_field=0.0):
-        self.bc, self.sigma = bc, float(sigma)
+        # sigma: 'auto' (ADR-0070) or a width [A]; the point-charge result
+        # does not depend on it, only cost and accuracy do.
+        self.bc = bc
+        self._sigma_spec = sigma if _is_auto(sigma) else float(sigma)
+        self.sigma = None if _is_auto(sigma) else float(sigma)
         # 'auto' or an int; resolved from the first cell (ADR-0069)
         self.n_grid_xy = n_grid_xy if _is_auto(n_grid_xy) else int(n_grid_xy)
         self.n_grid_z = n_grid_z if _is_auto(n_grid_z) else int(n_grid_z)
         self.external_field = float(external_field)
-        self.r_real = 11.0 * self.sigma
+        self.r_real = None if self.sigma is None else REAL_SPACE_SIGMAS * self.sigma
         self._esm = None
 
     def _calc(self, lattice, positions, atom_types, q):
+        if (self._esm is not None and _is_auto(self._sigma_spec)
+                and abs(float(lattice[2, 2]) - self._esm._grid_Lz)
+                > 1e-9 * max(float(lattice[2, 2]), 1.0)):
+            self._esm = None          # a new Lz is a new system (ADR-0069/0070)
         if self._esm is None:
+            if _is_auto(self._sigma_spec):
+                self.sigma = resolve_esm_sigma(lattice, positions)
+                self.r_real = REAL_SPACE_SIGMAS * self.sigma
             self._esm = ESMCalculator(
                 lattice, positions, atom_types, np.asarray(q, float), bc=self.bc,
                 sigma=self.sigma, n_grid_xy=self.n_grid_xy,
                 n_grid_z=self.n_grid_z, external_field=self.external_field)
-            if any(self._esm.grid_auto):
-                print(f"  ESM grid: {self._esm.grid_summary()}")
+            if any(self._esm.grid_auto) or _is_auto(self._sigma_spec):
+                tag = " (auto)" if _is_auto(self._sigma_spec) else ""
+                print(f"  ESM grid: sigma = {self.sigma:.3f} A{tag}, "
+                      f"{self._esm.grid_summary()}")
         elif len(q) != self._esm.N or not np.allclose(q, self._esm._charges):
             self._esm.update_geometry(lattice, positions, atom_types,
                                       charges=np.asarray(q, float))
