@@ -1,10 +1,12 @@
 ---
-status: proposed (future work; timing decided by the user)
+status: accepted (index of future work; each item gets its own ADR; reviewed 2026-12-04)
 ---
 
 # Future work: MLIP with explicit electrostatics under ESM, and open items
 
-Recorded 2026-09-27.  Nothing here is implemented; the user decides when.
+Recorded 2026-09-27; the user decides when each item starts.  Done since:
+item 2 (ADR-0036), item 7 (ADR-0033), A4 (`min_feature_std`, ADR-0023);
+A1 see below.  Order of the open items: "Review 2026-12-04" at the end.
 Each item below needs its own ADR (or an update of this one) before
 implementation, starting with the open questions listed under it.
 
@@ -389,7 +391,8 @@ Unlike items 1-11, these come from running the package on real data
 **A3. Tabular NN on the ver2.1.0 tables** -- known limitation
 (ADR-0021); not pursued.
 
-**A4. Near-constant descriptor columns.**  The z-score floor of 1e-12
+**A4. Near-constant descriptor columns.**  *Done: `min_feature_std`
+(ADR-0023).*  The z-score floor of 1e-12
 lets near-constant columns blow up ELM / QELM / NN; the workaround was
 the external reduce_tables.py (std > 1e-4).  To add: a
 `min_feature_std` option (default 1e-12, results unchanged) shared by
@@ -473,7 +476,10 @@ A1 before any relabelling is considered.
   - Q27 (user): no relaxing of the criterion.  Round 2 asks for 40
     single points: the lowest anneal minimum of the round-1 model per
     training run.  Q11 is then judged again.
-- Round 2 results (2026-10-18/19): **A1 SOLVED.**
+- Round 2 results (2026-10-18/19): **A1 SOLVED** (with `ac_elm_iso_r2`;
+  the later rounds 3-5 of ADR-0027 did not re-pass the DFT check, which
+  turned out to be ELM seed noise; A1 is closed there, ADR-0027
+  "Results").
   - Data: 40 single points (VASP 6.4.3).
   - The round-1 model on these cells: off by -3.5 meV/atom on average
     (worst -11.4).
@@ -512,3 +518,26 @@ stay deferred until the user decides.  The property-CLI work is:
 - md / kappa checkpoints
 Also unchanged: GPU (ADR-0016), the dispersion baseline (ADR-0014) and
 Tersoff Si kappa (ADR-0003).
+
+## Review 2026-12-04 (grilling with the user, Q1-Q8)
+
+Order of the open items (ranked by what the user's work needs now, then by
+cost; no system named, so the fallback order was agreed):
+
+1. ADR-0027 results and the A1 close-out: done the same day (ADR-0027
+   "Results": A1 not re-judged, the round-5 ensemble recommended).
+2. **A6** stress question (Q23): first from existing data only -- (a)
+   the first- / last-frame differences against each relaxation's volume
+   change, (b) a model trained on the fresh-basis single points of
+   rounds 0-2 against all original frames; new DFT (same geometry, EDIFF
+   0.064, fresh basis) only if (a) and (b) are inconclusive, and only on
+   the user's word.  Results go into A6 above; a change to the training
+   data (stress-row weights) would be its own ADR.
+3. Item 1 (MLIP + ESM).
+4. Item 5 (atom-centred linear / quadratic MLIP).
+5. Items 3, 4, 10, 11 stay in tier C (ADR-0028).
+
+Out of the ranking, kept as records: B1 (belongs to atomic_descriptor),
+4b (no classical-force-field use of a dielectric continuum in sight),
+items 6, 8, 9 (tier C by ADR-0028).
+

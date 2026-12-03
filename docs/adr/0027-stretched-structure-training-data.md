@@ -1,5 +1,5 @@
 ---
-status: accepted (plan, 2026-10-31)
+status: accepted (plan 2026-10-31; results recorded 2026-12-04)
 ---
 
 # Stretched-structure training data for the GeSn and AlN MLIPs (round 3)
@@ -79,3 +79,75 @@ NUPDOWN free; example/*/vasp_ref, `--expand-spin`).  E / atom, eV:
 From 2026-10-31 the user allows six cores in total: six one-core VASP
 jobs at a time, Python with up to six threads.  `example/` is not tracked
 by git; this ADR records the results.
+
+## Results (recorded 2026-12-04)
+
+Recorded from `example/GeSn` and `example/AlN` (untracked); the DFT
+check matrix below was recomputed on 2026-12-04 from the saved models
+(`example/GeSn/a1_summary/check_matrix.py`) and reproduces the earlier
+ADR-0010 numbers for round 2.
+
+### Round 3: the stretched data (2026-11-01)
+
+- Data: GeSn 56 single points (14 uniform, 42 stretched + rattled), AlN
+  44 (11 uniform, 33 stretched + rattled); VASP 6.6.1, settings of
+  decision 3.  Training sets: GeSn 563 -> 619 structures.
+- Validation scans (criterion |ELM - VASP| <= 50 meV/atom for s <= s_max):
+  **passed.**  alpha-Ge up to s 1.70: 15 meV/atom at most (before: 689 at
+  s 1.2); wurtzite AlN up to s 1.55: 30 meV/atom at most (before: 3.1
+  eV/atom at s 1.5).
+- Tutorial test errors (no more than 10 % worse): **passed.**  GeSn ELM
+  E 0.88 / F 0.081 eV/A against 1.01 / 0.078 (round 2), NN E 2.06 / F
+  0.094 against 3.44 / 0.093; AlN ELM E 1.07 / F 0.139 against 1.12 /
+  0.140, NN E 1.09 / F 0.129 against 1.29 / 0.120 (+7.5 % on F).
+- A1 with `ac_elm_iso_r3`: **failed**, anneal 4/10: the quenches find
+  deep spurious minima with broken bonds.  Variants (all anneal): n_hidden
+  400 0/10, uniform-only 7/10, rattled-only 7/10, round-3 weight 0.3 3/10
+  and 0.1 4/10.
+
+### Rounds 4 and 5: active learning on the anneal minima (2026-11-01..05)
+
+Each round runs `akitsushima anneal` (md_quench 800 -> 300 K, 6 quenches)
+with the previous model from the last DFT frame of 20 training runs (the
+two halves of the 40; test runs never used) and adds the lowest quench
+minimum as a single point (EDIFF 1E-4).
+
+- Round 4: 19 minima of `ac_elm_iso_r3`, 17 kept (two had Sn pairs at one
+  site); 636 structures.  `ac_elm_iso_r4`: relax and anneal 10/10.
+- Round 5: 20 minima of `ac_elm_iso_r4`; 656 structures.
+  `ac_elm_iso_r5`: relax and anneal 10/10; n_hidden 3200 anneal 8/10.
+
+DFT check (MLIP - DFT at the model's own three anneal minima, meV/atom;
+criterion |.| <= 10):
+
+| model | own minima | passed |
+|---|---|---|
+| r0 | -23.4, -26.7, -34.9 | 0/3 |
+| r1 | -6.9, -8.1, -11.4 | 2/3 |
+| **r2** | **-2.2, +1.0, -3.0** | **3/3** |
+| r4 | -8.5, -10.9, -37.4 | 1/3 |
+| r5 | -11.5, -23.1, -10.7 | 0/3 |
+| r5, seed 1 | -4.1, -44.1, -7.6 | 2/3 |
+
+Every model is within a few meV/atom on the other models' minima (e.g.
+on the r5s1 minimum of test00026, where DFT still has forces of 2.8
+eV/A: r2 +5.6, r4 0.0, r5 +0.6, r5 seed 2 -7.8, r5 seed 1 -44.1).  The
+deep minima are specific to one model's random features (ELM seed noise),
+not missing physics: more data rounds chase that noise.
+
+### Ensemble (ADR-0033, 2026-11-18)
+
+Five members (seeds 42, 1-4, the round-5 settings) on all 18 checked
+minima: MAE of the mean 2.31 meV/atom; one check beyond 10 (the r5s1
+minimum of test00026, -12.6, with sigma_E 17.9 meV/atom, the largest of
+the 18): the spread flags where members disagree.
+
+### Decision (user, 2026-12-04, ADR-0010 grilling Q8 (c))
+
+- A1 is not re-judged.  `ac_elm_iso_r2` stays the recorded A1 model
+  (ADR-0010); for anneal-type searches on GeSn the five-member ensemble
+  of the round-5 data is recommended, its sigma_E as a warning.
+- The tutorials stay on the data up to round 2 (GeSn) / round 0 (AlN),
+  rebuilt 2026-11-09 with the stretched-bond limitation stated; the
+  round-3 builds are in `example/*/tutorial_archive_round3/`.
+- Not done: an anneal check of the AlN model with round 3.
