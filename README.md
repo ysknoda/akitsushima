@@ -317,6 +317,13 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a23 (ADR-0073): the automatic ESM sigma is capped at 1.25 A
+> instead of 1.5: with the B-spline grid side the real-space term had
+> become most of a large call.  10^4 ions in a 20 A slab: 3.6 s instead
+> of 5.1 s (1.42x), 3 x 10^4: 12.7 s instead of 18.4; never slower or
+> larger in memory on the measured slabs.  Energies move within the grid
+> error (<= 5e-6 eV per ion here).
+>
 > 0.4.0a22 (ADR-0072): ESM's grid side assigns the ions to the in-plane
 > grid with order-8 B-splines and FFTs it (as PPPM does) instead of
 > forming every ion's structure factor: the grid side of 10^4 ions takes
@@ -460,7 +467,7 @@ potential:
   esm:
     bc: bc1                    # bc1 vacuum|slab|vacuum, bc2 metal|slab|metal,
                                # bc3 vacuum|slab|metal (Otani-Sugino / QE)
-    # sigma: auto (min(0.9 W/22, vacuum gap/8, 1.5 A); the energy does
+    # sigma: auto (min(0.9 W/22, vacuum gap/8, 1.25 A); the energy does
     #   not depend on it), n_grid_xy, n_grid_z: auto (dxy <= 1.0 sigma,
     #   dz <= 0.20 sigma); numbers override
     external_field: 0.0        # V/A (bc2)
@@ -477,9 +484,9 @@ sigma and 0.05 at 0.20 sigma (MgO, sigma 0.5), forces within ~3e-6 eV/A (ADR-006
 grid is chosen from the first cell by default (n_grid_z: auto, dz <= 0.20
 sigma; n_grid_xy: auto, dxy <= 1.0 sigma; ADR-0069) and kept for the run;
 an integer overrides it.  sigma is chosen the same way (ADR-0070): the
-largest the in-plane width and the vacuum allow, up to 1.5 A, since the
-point-charge energy does not depend on it and a larger one is cheaper and
-more accurate.  gcmc rejects trials within 4 sigma of the medium.  (The
+largest the in-plane width and the vacuum allow, up to 1.25 A (ADR-0073),
+since the point-charge energy does not depend on it and a larger one is
+cheaper and more accurate, up to that cap.  gcmc rejects trials within 4 sigma of the medium.  (The
 `esm` command keeps sigma 0.5: there it is the ions' smearing.)  The `esm` command
 writes the potential at z = -/+ Lz/2 (vacuum level or electrode) to
 `vacuum_level.txt`.
