@@ -12,6 +12,9 @@ implementation, starting with the open questions listed under it.
 
 ## 1. MLIP + ESM through a fixed-charge Delta-learned MLIP (Q19-Q21, agreed)
 
+*Done as ADR-0075 (0.4.0a25): fixed Gaussian charges, sigma_q auto =
+r_cut / 6, 3D Ewald training data; open parts listed there.*
+
 ### Why MLIP + ESM is refused today
 
 `_build_from_yaml_mlip` (fitting/registry.py) refuses `coulomb_method`,

@@ -87,7 +87,7 @@ class MLIPForceField:
 
     kind = "mlip"
 
-    def __init__(self, model):
+    def __init__(self, model, coulomb_method=None, esm=None, charges=None):
         name = type(model).__name__
         if getattr(model, "row_independent", True):
             raise ValueError(
@@ -122,10 +122,65 @@ class MLIPForceField:
             raise ValueError(
                 f"MLIP engine: the baseline's r_outer ({self.baseline.r_max} "
                 f"A) exceeds the descriptor cutoff ({self.r_cut} A).")
+        self._set_coulomb(coulomb_method, esm, charges)
+
+    # -- fixed-charge Coulomb (ADR-0075) ---------------------------------
+    def _set_coulomb(self, coulomb_method, esm, charges):
+        """The point-charge term of a Delta-learned model, under the run's
+        boundary conditions: ewald (default, the training data's) | pppm |
+        esm.  A model trained on total energies takes none (ADR-0008 /
+        ADR-0010 Q21)."""
+        cb = self.baseline.coulomb if self.baseline is not None else None
+        self.coulomb, self.esm, self.charges, self._esm_obj = None, None, None, None
+        if cb is None:
+            if coulomb_method or esm or charges:
+                raise ValueError(
+                    "MLIP engine: this model was trained on total energies, which "
+                    "already contain the electrostatics; it takes no coulomb_method "
+                    "/ charges / esm (ADR-0008).  A model trained with "
+                    "mlip.coulomb_baseline (fixed charges, Delta-learned; ADR-0075) "
+                    "takes them.")
+            return
+        if not self.atom_centred:
+            raise ValueError("MLIP engine: a Coulomb baseline needs an atom-centred "
+                             "model (ADR-0075 Q5).")
+        if charges is not None:
+            given = {str(k): float(v) for k, v in dict(charges).items()}
+            want = cb["charges"]
+            if any(abs(given.get(k, np.nan) - v) > 1e-12 for k, v in want.items()) or (
+                    set(given) - set(want)):
+                raise ValueError(
+                    f"MLIP engine: charges {given} differ from the model's {want}; "
+                    "the charges are part of the model (ADR-0075 Q10).")
+        method = str(coulomb_method or "ewald").lower()
+        if method not in ("ewald", "pppm", "esm"):
+            raise ValueError(f"MLIP engine: coulomb_method must be ewald | pppm | esm, "
+                             f"got {coulomb_method!r}.")
+        if esm and method != "esm":
+            raise ValueError("MLIP engine: esm settings given but coulomb_method is "
+                             f"{method}.")
+        self.coulomb = method
+        self.charges = dict(cb["charges"])
+        if method == "esm":
+            from ..engine.potential_engine import make_esm_coulomb
+
+            self.esm = dict(esm or {})
+            self._esm_obj = make_esm_coulomb(self.esm)
+
+    def _point_coulomb(self, lattice, positions, atom_types, need_stress=True):
+        from ..engine.potential_engine import coulomb_term
+
+        q = self.baseline.charges_of(atom_types)
+        return coulomb_term(np.asarray(lattice, float), np.asarray(positions, float),
+                            list(atom_types), q, r_cut=self.baseline.coulomb["r_cut"],
+                            coulomb_method=self.coulomb, esm=self._esm_obj,
+                            need_stress=need_stress)
 
     @classmethod
-    def from_file(cls, path: str) -> "MLIPForceField":
-        return cls(load_mlip_model(path))
+    def from_file(cls, path: str, **coulomb) -> "MLIPForceField":
+        """``coulomb``: coulomb_method / esm / charges for a model with a
+        Coulomb baseline (ADR-0075)."""
+        return cls(load_mlip_model(path), **coulomb)
 
     @property
     def species(self) -> list:
@@ -147,6 +202,11 @@ class MLIPForceField:
                 "descriptor) has no per-atom energies; the exact heat flux "
                 "and a changing atom count need an atom-centred model "
                 "(mlip.form: atom_centred).")
+        if self.coulomb is not None:
+            raise ValueError(
+                "MLIP engine: a model with a Coulomb baseline has no local site "
+                "terms (the point-charge sum is long-ranged); the heat flux and "
+                "gcmc with it are not supported yet (ADR-0075 Q7).")
         from ..engine.site_terms import SiteTerms
         J = self.descriptor.atomic_jacobian(lattice, positions, atom_types)
         eps, g = self.model.atomic_energy_and_gradient(J.G, J.sp)
@@ -185,6 +245,9 @@ class MLIPForceField:
                 Eb, Fb, Sb, _, _ = self.baseline.from_entries(
                     J.sp, J.centre, J.nbj, J.vec, J.volume)
                 energy, forces, stress = energy + Eb, forces + Fb, stress + Sb
+            if self.coulomb is not None:
+                Ec, Fc, Sc = self._point_coulomb(lattice, positions, atom_types)
+                energy, forces, stress = energy + Ec, forces + Fc, stress + Sc
             return energy, forces, stress
         d, XF, XS = self.descriptor.structure_table(lattice, positions, atom_types)
         N = len(atom_types)

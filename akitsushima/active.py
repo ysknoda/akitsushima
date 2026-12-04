@@ -879,7 +879,7 @@ def _train(cfg, out_dir, added_items):
         structs = list(structs) + list(extra)
         n_added = len(extra)
     model = _build_atomic_model(str(ml.get("model", "elm")).lower(), ml, False)
-    _, model.physics_config = _physics(ml, desc.species)
+    _, model.physics_config = _physics(ml, desc.species, desc.r_cut)
     t0 = time.perf_counter()
     model.fit(
         structs,
