@@ -358,10 +358,23 @@ def _build_atomic_model(model_type, ml, verbose):
                 n_members=int(n_members or len(seeds)), member_class=cls.__name__,
                 seeds=seeds, **kw)
         return cls(**kw)
+    if model_type == "linear":
+        # ADR-0076: eps_s = w . x + b (+ x^T Q x with quadratic: true), ridge
+        # with reg from the validation split; site energies, so it runs in
+        # gcmc / kappa like the other atom-centred models
+        from ..fitting.models.atomic import AtomicLinearModel
+
+        kw = dict(quadratic=bool(ml.get("quadratic", False)),
+                  quadratic_k=int(ml.get("quadratic_k", 140)),
+                  reg_search=ml.get("reg_search", None),
+                  **common, **_elm_options("elm", ml))
+        kw.pop("direct_link", None)
+        if "reg" in ml:
+            kw["reg"] = float(ml["reg"])
+        return AtomicLinearModel(**kw)
     raise ValueError(
-        f"mlip.form 'atom_centred' supports model elm, qelm or nn, got "
-        f"'{model_type}' (a linear tabular model already is atom-centred, "
-        f"ADR-0004 decision 9)."
+        f"mlip.form 'atom_centred' supports model elm, qelm, nn or linear, got "
+        f"'{model_type}'."
     )
 
 

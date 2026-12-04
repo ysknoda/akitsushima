@@ -33,7 +33,7 @@ from .elm import ELMModel, feature_std, pca_whitening, solve_constrained
 from .quantized_elm import QuantizedELMModel
 from ._api import atomic_mlip
 
-__all__ = ["AtomicData", "AtomicELMModel", "AtomicQELMModel"]
+__all__ = ["AtomicData", "AtomicELMModel", "AtomicLinearModel", "AtomicQELMModel"]
 
 _VOIGT = ((0, 0), (1, 1), (2, 2), (1, 2), (2, 0), (0, 1))
 
@@ -459,7 +459,7 @@ class AtomicELMModel:
             iso = self._iso_constraint(off, m)
 
             def _solve(reg):
-                pen = np.where(hid, reg, jitter if self.direct_link else reg)
+                pen = self._penalty(hid, off, reg, jitter)
                 Gp = G.copy()
                 Gp[np.diag_indices(m)] += pen
                 return solve_constrained(Gp, rhs, *iso)
@@ -612,19 +612,7 @@ class AtomicELMModel:
             arr[f"beta0_{s}"] = np.array(u._beta0)
             arr[f"X_P_{s}"] = u._P if u._P is not None else np.zeros((0, 0))
             arr[f"options_{s}"] = np.array(json.dumps(u._options()))
-        hyper = dict(
-            n_hidden=self.n_hidden,
-            activation=self.activation,
-            w_energy=self.w_energy,
-            w_forces=self.w_forces,
-            w_stress=self.w_stress,
-            r0=self.r0,
-            eps0=self.eps0,
-            reg=self.reg,
-            seed=self.seed,
-            direct_link=self.direct_link,
-            unit_kw=self.unit_kw,
-        )
+        hyper = self._hyper()
         np.savez(
             path,
             model_class=np.array(type(self).__name__),
@@ -637,6 +625,27 @@ class AtomicELMModel:
             physics_config=np.array(self.physics_config),
             **arr,
         )
+
+    def _hyper(self) -> dict:
+        return dict(
+            n_hidden=self.n_hidden,
+            activation=self.activation,
+            w_energy=self.w_energy,
+            w_forces=self.w_forces,
+            w_stress=self.w_stress,
+            r0=self.r0,
+            eps0=self.eps0,
+            reg=self.reg,
+            seed=self.seed,
+            direct_link=self.direct_link,
+            unit_kw=self.unit_kw,
+        )
+
+    def _penalty(self, hid, off, reg, jitter):
+        """Diagonal ridge of the normal equations: reg on the hidden
+        weights; the direct-link weights and the intercept get only a
+        jitter (ELM design, ADR-0005)."""
+        return np.where(hid, reg, jitter if self.direct_link else reg)
 
     @classmethod
     def load(cls, path, verbose: bool = False):
@@ -727,6 +736,74 @@ class AtomicQELMModel(AtomicELMModel):
             use_sparse_w=use_sparse_w,
             **kw,
         )
+
+
+#: reg candidates of the atom-centred linear model (ADR-0076 Q2)
+LINEAR_REG_SEARCH = [10.0**e for e in range(-10, 1)]
+#: most PCA directions a quadratic model takes: k (k + 1) / 2 <= 10 000
+QUADRATIC_K_MAX = 140
+
+
+@atomic_mlip
+class AtomicLinearModel(AtomicELMModel):
+    """
+    Atom-centred linear (and quadratic) model (ADR-0010 item 5, ADR-0076):
+
+        eps_s(G) = w_s . x + b_s  (+ x^T Q_s x with quadratic=True),
+
+    x the standardised (PCA-whitened by default) ACSF of the atom.  Ridge
+    on w (and Q), not on b, with reg chosen on the structure-grouped
+    validation split from LINEAR_REG_SEARCH unless ``reg_search`` /
+    ``reg`` is given.  The quadratic part uses the top k whitened
+    directions, k = min(quadratic_k, QUADRATIC_K_MAX, directions kept),
+    as k (k + 1) / 2 squared random projections (w_j . x)^2, which span
+    every quadratic form of those k inputs (activation 'square'; zero
+    bias).  The ELM machinery (forces, stress, save / load, baselines)
+    is reused unchanged.
+    """
+
+    def __init__(self, quadratic: bool = False, quadratic_k: int = QUADRATIC_K_MAX,
+                 reg_search=None, **kw):
+        self.quadratic = bool(quadratic)
+        self.quadratic_k = int(min(int(quadratic_k), QUADRATIC_K_MAX))
+        if self.quadratic_k < 1:
+            raise ValueError("AtomicLinearModel: quadratic_k must be >= 1.")
+        kw.pop("direct_link", None)
+        kw.setdefault("n_hidden", 0)
+        kw.setdefault("activation", "square")
+        if reg_search is None and "reg" not in kw:
+            reg_search = LINEAR_REG_SEARCH
+        super().__init__(direct_link=True, reg_search=reg_search, **kw)
+        if not self.quadratic:
+            self.n_hidden = 0
+
+    def _hyper(self) -> dict:
+        h = super()._hyper()
+        h.pop("direct_link", None)
+        h.update(quadratic=self.quadratic, quadratic_k=self.quadratic_k,
+                 reg_search=self.reg_search)
+        return h
+
+    def _make_unit(self, s: int, Dc: int):
+        if self.quadratic:
+            dims = [P.shape[1] if P is not None else Dc
+                    for P in (self._X_P or [None] * len(self.species))]
+            k = min(self.quadratic_k, min(dims))
+            self._k = k
+            self.n_hidden = k * (k + 1) // 2
+            self.unit_kw.setdefault("w_init_scale", 1.0 / np.sqrt(k))
+        u = super()._make_unit(s, Dc)
+        if self.quadratic:
+            u._W[self._k:, :] = 0.0  # only the top k whitened directions
+            u._b = np.zeros(self.n_hidden)
+        return u
+
+    def _penalty(self, hid, off, reg, jitter):
+        """Ridge on the hidden (quadratic) and linear weights; only a
+        jitter on each species' intercept (its last column)."""
+        pen = np.full(len(hid), float(reg))
+        pen[np.asarray(off[1:]) - 1] = jitter
+        return pen
 
 
 def _descriptor(cfg):
