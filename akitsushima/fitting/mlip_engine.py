@@ -51,7 +51,7 @@ def load_mlip_model(path: str):
     with np.load(path) as z:
         keys = set(z.files)
         cls = str(z["model_class"]) if "model_class" in keys else ""
-    if cls in ("AtomicELMModel", "AtomicQELMModel"):
+    if cls in ("AtomicELMModel", "AtomicQELMModel", "AtomicLinearModel"):
         from .models import atomic
 
         return getattr(atomic, cls).load(path)

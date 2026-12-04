@@ -317,6 +317,12 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a26 (ADR-0076): `mlip: {form: atom_centred, model: linear}`, a
+> ridge linear site-energy model, and with `quadratic: true` all quadratic
+> terms of the top k (<= 140) whitened ACSF directions.  Test F, linear /
+> quadratic / ELM: AlN 0.161 / 0.084 / 0.14, GeSn 0.089 / 0.046 / 0.078
+> eV/A; the quadratic fit takes a few minutes.
+>
 > 0.4.0a25 (ADR-0075): an atom-centred MLIP can run with ESM.  Trained
 > with `mlip.coulomb_baseline: {charges, sigma_q: auto}` it learns only the
 > short-range remainder of fixed Gaussian charges (3D Ewald subtracted);

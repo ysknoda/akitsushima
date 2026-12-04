@@ -532,6 +532,12 @@ class ELMModel:
                 return 1.0 + np.sin(2.0 * a * z)
             return (_snake_default, _dsnake_default)
 
+        elif n == 'square':
+            # z^2 (ADR-0076): squared random projections (w . x)^2; with
+            # k (k + 1) / 2 generic w they span every quadratic form x^T Q x
+            # of k inputs, the quadratic atom-centred model
+            return (lambda z: z * z, lambda z: 2.0 * z)
+
         elif n == 'rff':
             # Random Fourier Features: handled specially in _hidden()
             # Return identity placeholders; actual computation is in _hidden.
@@ -541,7 +547,7 @@ class ELMModel:
             raise ValueError(
                 f"ELMModel: unknown activation '{name}'. "
                 f"Choose from: tanh, relu, sigmoid, silu, mish, gelu, "
-                f"softplus, snake, rff.")
+                f"softplus, snake, rff, square.")
 
     # ------------------------------------------------------------------
     def _hidden(self, X_norm: np.ndarray) -> np.ndarray:

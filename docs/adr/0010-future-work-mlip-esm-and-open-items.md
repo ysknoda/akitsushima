@@ -192,6 +192,9 @@ marked UNVERIFIED were seen only in abstracts or secondary summaries.
 
 ## 5. Atom-centred linear and quadratic MLIP (Q29, Q31 agreed 2026-09-28)
 
+*Done as ADR-0076 (0.4.0a26); the quadratic terms use the top k <= 140
+whitened directions instead of the 10 000-term refusal.*
+
 The linear model exists only in the tabular form, so gcmc, osmc and kappa
 (which need per-atom energies, ADR-0007) have no light model.  Planned:
 
