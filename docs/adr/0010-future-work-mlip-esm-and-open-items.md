@@ -525,7 +525,8 @@ A1 before any relabelling is considered.
     test S RMSE (0.18 GPa).  No new DFT was needed (review Q6 (c) not
     run).  Any change to the training data (dropping or down-weighting
     the stress rows of late frames, or relabelling) is a separate ADR
-    and the user's decision.
+    and the user's decision.  Done as ADR-0074 (0.4.0a24): `dataset.stress_frames`, default
+    0.02.
 
 **B1. atomic_descriptor test** -- the test
 `test_test_suite_numba_cache_is_isolated_from_project_pycache` fails

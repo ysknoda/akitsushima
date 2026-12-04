@@ -317,6 +317,13 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a24 (ADR-0074): `dataset` drops the S rows of frames whose volume
+> moved by more than 2 % from their run's first frame (`stress_frames:
+> 0.02`, default; `first_cell` | `all`): a VASP ISIF 3 run keeps the first
+> cell's plane-wave basis, a Pulay stress of ~5 GPa x dV/V on GeSn.  E and
+> F rows stay.  Fix: atom-centred models fit sets where some structures
+> have no S rows (the ELM family stopped in scoring, the NN refused them).
+>
 > 0.4.0a23 (ADR-0073): the automatic ESM sigma is capped at 1.25 A
 > instead of 1.5: with the B-spline grid side the real-space term had
 > become most of a large call.  10^4 ions in a 20 A slab: 3.6 s instead

@@ -132,7 +132,10 @@ def test_dataset_rows_follow_poscar_atoms_and_energy_shift(tmp_path):
     e_atom = {"Ge": -0.5, "Sn": -0.7}
     assert (
         _run_dataset(
-            tmp_path, isolated_atom_energy=e_atom, split={"test_fraction": 0.0}
+            tmp_path,
+            isolated_atom_energy=e_atom,
+            split={"test_fraction": 0.0},
+            stress_frames="all",  # the synthetic cells change every step
         )
         == 0
     )
@@ -158,6 +161,68 @@ def test_dataset_rows_follow_poscar_atoms_and_energy_shift(tmp_path):
         assert np.allclose(
             s["ref_stress"], f["stress_kB"] * VASP_KB_TO_EV_ANG3, atol=1e-12
         )
+
+
+# ------------------------------------------------- stress_frames (ADR-0074)
+
+
+def _s_rows(csv_path):
+    _, lab, _, X = load_mlip_csv(str(csv_path), verbose=False)
+    sid = np.asarray(X).ravel().astype(int)
+    return {k: int(((lab == "S") & (sid == k)).sum()) for k in np.unique(sid)}, lab
+
+
+def _scaled_run(dvs, seed):
+    """An ISIF 3-like run: frame k's cell is the first one scaled to
+    volume (1 + dvs[k]) V_first (dvs[0] must be 0)."""
+    frames = make_frames([("Ge", 6), ("Sn", 2)], n_steps=len(dvs), seed=seed)
+    lat0 = frames[0]["lattice"].copy()
+    for f, dv in zip(frames, dvs):
+        frac = f["positions"] @ np.linalg.inv(f["lattice"])
+        f["lattice"] = lat0 * (1.0 + dv) ** (1.0 / 3.0)
+        f["positions"] = frac @ f["lattice"]
+    return frames
+
+
+@pytest.mark.parametrize(
+    "setting, kept",
+    [
+        (None, {1, 2, 4}),  # default 0.02
+        (0.04, {1, 2, 4, 5}),
+        ("first_cell", {1}),
+        ("all", {1, 2, 3, 4, 5}),
+    ],
+)
+def test_stress_rows_follow_the_volume_change_from_the_first_frame(tmp_path, setting, kept):
+    dvs = [0.0, 0.01, 0.05, -0.015, 0.03]
+    write_run(tmp_path / "runs" / "00001", _scaled_run(dvs, 1))
+    fixed = make_frames([("Ge", 6), ("Sn", 2)], n_steps=3, seed=2)
+    for f in fixed[1:]:  # ISIF 2: same cell, atoms move
+        f["positions"] = f["positions"] @ np.linalg.inv(f["lattice"]) @ fixed[0]["lattice"]
+        f["lattice"] = fixed[0]["lattice"].copy()
+    write_run(tmp_path / "runs" / "00002", fixed)
+    kw = {} if setting is None else {"stress_frames": setting}
+    res = build_training_set(str(tmp_path / "runs"), output_dir=str(tmp_path / "out"), **kw)
+    assert res["n_variable_cell_runs"] == 1
+    assert res["n_stress_dropped"] == 5 - len(kept)
+    n_s, lab = _s_rows(tmp_path / "out" / "train" / "structures.csv")
+    for r in _manifest(tmp_path):
+        k = int(r["struct_idx"])
+        keep = r["run"].endswith("00002") or int(r["step"]) in kept
+        assert n_s[k] == (6 if keep else 0), r
+    # E and F rows are all there
+    assert (lab == "E").sum() == 8 and (lab == "F").sum() == 8 * 8 * 3
+
+
+def test_dataset_cli_reports_dropped_stress_and_refuses_a_bad_value(tmp_path, capsys):
+    _runs(tmp_path / "runs", n_runs=2)
+    assert _run_dataset(tmp_path, split={"test_fraction": 0.0}) == 0
+    assert "Stress      : stress_frames 0.02" in capsys.readouterr().out
+    assert _run_dataset(tmp_path, stress_frames="first_cell") == 0
+    assert "2 runs change the cell; S rows dropped for 3 frames" in capsys.readouterr().out
+    for bad in ("last", -0.1):
+        assert _run_dataset(tmp_path, stress_frames=bad) == 1
+        assert "stress_frames must be all | first_cell | a number" in capsys.readouterr().out
 
 
 def test_dataset_splits_whole_runs(tmp_path):

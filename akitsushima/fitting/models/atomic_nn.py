@@ -30,6 +30,33 @@ from ._api import atomic_mlip
 __all__ = ["AtomicNNModel"]
 
 
+def _pad_rows(y, lab, w, ptr, n_atoms):
+    """Full E / F / S rows per structure, absent ones as zero-weight
+    padding; returns (y, lab, w, ptr, real) with ``real`` marking data rows."""
+    ys, ls, ws, rs, p = [], [], [], [], [0]
+    for k, n in enumerate(n_atoms):
+        lk = lab[ptr[k] : ptr[k + 1]]
+        if len(lk) == 1 + 3 * n + 6:
+            sl = slice(ptr[k], ptr[k + 1])
+            ys.append(y[sl]); ls.append(lab[sl]); ws.append(w[sl])
+            rs.append(np.ones(len(lk), bool))
+        else:
+            parts = [("E", 1), ("F", 3 * n), ("S", 6)]
+            off = ptr[k]
+            for c, m in parts:
+                have = c in lk
+                if have:
+                    ys.append(y[off : off + m]); ws.append(w[off : off + m])
+                    off += m
+                else:
+                    ys.append(np.zeros(m)); ws.append(np.zeros(m))
+                ls.append(np.full(m, c)); rs.append(np.full(m, have))
+            assert off == ptr[k + 1], "rows must be E, then F, then S"
+        p.append(p[-1] + 1 + 3 * n + 6)
+    return (np.concatenate(ys), np.concatenate(ls), np.concatenate(ws),
+            np.array(p), np.concatenate(rs))
+
+
 @atomic_mlip
 class AtomicNNModel:
     """
@@ -309,13 +336,11 @@ class AtomicNNModel:
         data, y, lab, w_row, _, ptr, tr, val = _prepare(
             self, structures, descriptor, weight_csv, val_fraction, val_seed
         )
-        for k in range(len(data)):
-            nk = ptr[k + 1] - ptr[k]
-            if nk != 1 + 3 * data.n_atoms[k] + 6:
-                raise ValueError(
-                    "AtomicNNModel: every structure needs reference forces "
-                    f"and stress (structure {k} has {nk} rows)."
-                )
+        # The network predicts every row (E, 3N F, 6 S) of a structure; rows
+        # absent from the data (e.g. the S rows that ADR-0074 drops for
+        # variable-cell frames) are padded with weight 0 and left out of
+        # the scores.
+        y, lab, w_row, ptr, real = _pad_rows(y, lab, w_row, ptr, data.n_atoms)
         Dc = data.descriptor.n_per_atom
         torch.manual_seed(self.seed)
         if self.unit_kw["standardize"] != "pca":
@@ -404,8 +429,12 @@ class AtomicNNModel:
                     ]
                 )
             rows = _rows(structs)
+            keep = real[rows]
             return ELMModel._score(
-                y[rows], p.cpu().numpy().astype(np.float64), lab[rows], name
+                y[rows][keep],
+                p.cpu().numpy().astype(np.float64)[keep],
+                lab[rows][keep],
+                name,
             )
 
         self._train_sc = _sc(tr, "train")
