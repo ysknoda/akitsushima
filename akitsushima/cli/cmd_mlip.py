@@ -167,19 +167,44 @@ def _structures_and_descriptor(desc_cfg, csv_path, poscar_dir, species, verbose)
     )
 
 
-def _physics(ml, species):
-    """(PairBaseline or None, physics_config JSON) from mlip.baseline and
-    mlip.isolated_atom_energy (ADR-0014)."""
+def _physics(ml, species, r_cut=None, atomic=True):
+    """(PairBaseline or None, physics_config JSON) from mlip.baseline,
+    mlip.isolated_atom_energy (ADR-0014) and mlip.coulomb_baseline
+    (ADR-0075: fixed charges, an atom-centred model only; r_cut is the
+    descriptor cutoff, also the training Ewald's real-space cutoff)."""
     import json
 
-    from ..fitting.physics import PairBaseline
+    from ..fitting.physics import PairBaseline, coulomb_baseline
 
     b_cfg, iso = ml.get("baseline"), ml.get("isolated_atom_energy")
+    cb = ml.get("coulomb_baseline")
     # terms with fit_to are fitted after training (_fit_short_range)
     b_cfg = [t for t in _terms(b_cfg) if "fit_to" not in t]
-    if not b_cfg and not iso:
+    if not b_cfg and not iso and not cb:
         return None, ""
-    base = PairBaseline(species, b_cfg) if b_cfg else None
+    if cb:
+        if not atomic:
+            raise ValueError("mlip.coulomb_baseline needs an atom-centred model "
+                             "(mlip.form: atom_centred; ADR-0075 Q5).")
+        cb = dict(cb)
+        method = str(cb.get("method", "ewald")).lower()
+        if method != "ewald":
+            raise ValueError("mlip.coulomb_baseline.method must be ewald (3D periodic "
+                             "training data; ADR-0075 Q4).")
+        if not cb.get("charges"):
+            raise ValueError("mlip.coulomb_baseline needs charges: {element: e}.")
+        missing = sorted(set(species) - set(cb["charges"]))
+        if missing:
+            raise ValueError(f"mlip.coulomb_baseline.charges has no charge for {missing}.")
+        sq = cb.get("sigma_q", "auto")
+        # ADR-0075 Q13: auto = r_cut / 6, the largest the cutoff allows (the
+        # correction is switched off between 5 and 6 sigma_q); on the MgO
+        # test data the force error fell from 0.061 (point charges) to
+        # 0.0083 eV/A at sigma_q = 1.0 A = r_cut / 6
+        sq = float(r_cut) / 6.0 if str(sq).lower() == "auto" else float(sq)
+        base = coulomb_baseline(species, cb["charges"], sq, float(r_cut), terms=b_cfg)
+    else:
+        base = PairBaseline(species, b_cfg) if b_cfg else None
     cfg = {}
     if base is not None:
         cfg["baseline"] = base.config()
@@ -220,7 +245,8 @@ def _fit_short_range(model, desc, ml, fixed, train_structs, refit, record):
     term, info = fit_born_mayer(
         sr, lambda lat, pos, typ: ff(lat, pos, typ)[0], desc.species,
         float(t["r_inner"]), float(t["r_outer"]))
-    new = PairBaseline(desc.species, (fixed.terms if fixed else []) + [term])
+    new = PairBaseline(desc.species, (fixed.terms if fixed else []) + [term],
+                       fixed.coulomb if fixed else None)
     cfg = json.loads(model.physics_config) if model.physics_config else {}
     cfg["baseline"] = new.config()
     model.physics_config = json.dumps(cfg)
@@ -248,6 +274,11 @@ def _report_baseline(base, structs):
         f"  Baseline    : {[t['type'] for t in base.terms]}  r_outer="
         f"{base.r_max} A  (shortest distance in the data: {d:.3f} A)"
     )
+    if base.coulomb is not None:
+        c = base.coulomb
+        print(f"  Coulomb     : fixed charges {c['charges']}  sigma_q={c['sigma_q']} A  "
+              f"(subtracted by 3D Ewald; added back with the run's coulomb_method, "
+              f"ADR-0075)")
 
 
 def _descriptor_table(desc_cfg, csv_path, poscar_dir, ml, species, verbose,
@@ -262,7 +293,7 @@ def _descriptor_table(desc_cfg, csv_path, poscar_dir, ml, species, verbose,
     )
     cfg = ""
     if baseline is None:
-        baseline, cfg = _physics(ml, desc.species)
+        baseline, cfg = _physics(ml, desc.species, desc.r_cut, atomic=False)
         if baseline is not None and verbose:
             _report_baseline(baseline, structs)
     if baseline is not None:
@@ -499,7 +530,7 @@ def cmd_mlip(args) -> int:
             f"{desc.species}  per atom={desc.n_per_atom}"
         )
         try:
-            base, model.physics_config = _physics(ml_cfg, desc.species)
+            base, model.physics_config = _physics(ml_cfg, desc.species, desc.r_cut)
         except (ValueError, KeyError) as exc:
             print(f"ERROR: mlip.baseline: {exc}")
             return 1

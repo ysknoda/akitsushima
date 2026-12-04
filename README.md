@@ -317,6 +317,14 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a25 (ADR-0075): an atom-centred MLIP can run with ESM.  Trained
+> with `mlip.coulomb_baseline: {charges, sigma_q: auto}` it learns only the
+> short-range remainder of fixed Gaussian charges (3D Ewald subtracted);
+> `potential: {type: MLIP, coulomb_method: esm | pppm | ewald}` adds the
+> point charges back under the run's boundary conditions.  Synthetic MgO:
+> MLIP + ESM within 0.09 meV/atom and 0.012 eV/A of Buckingham + ESM for
+> bc1-3.  Models trained on total energies are still refused.
+>
 > 0.4.0a24 (ADR-0074): `dataset` drops the S rows of frames whose volume
 > moved by more than 2 % from their run's first frame (`stress_frames:
 > 0.02`, default; `first_cell` | `all`): a VASP ISIF 3 run keeps the first

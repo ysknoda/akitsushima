@@ -136,6 +136,59 @@ def _esm_coulomb(esm):
     return _ESM_CACHE[key]
 
 
+def coulomb_term(lattice, positions, atom_types, q, *, r_cut,
+                 ewald_alpha=None, coulomb_method="ewald", pppm_accuracy=1e-5,
+                 pppm_mesh=None, pppm_order=6, neigh_list=None, esm=None,
+                 need_stress=True):
+    """Point-charge Coulomb (E, F, S) of charges ``q`` [e] by ``coulomb_method``
+    (ewald | pppm | esm), as :func:`compute_all_general` adds it; also the
+    long-range part of the Delta-learned MLIP's baseline (ADR-0075)."""
+    rc = float(r_cut)
+    if coulomb_method == "esm":
+        e_c, f_c, s_c = _esm_coulomb(esm).compute(
+            lattice, positions, atom_types, q, need_stress=need_stress)
+    elif coulomb_method == "pppm":
+        alpha = (_pppm_alpha_from_accuracy(rc, pppm_accuracy)
+                 if ewald_alpha is None else ewald_alpha)
+        mesh = (_pppm_mesh_from_alpha(lattice, alpha, pppm_order,
+                                      pppm_accuracy)
+                if pppm_mesh is None else pppm_mesh)
+        # Bug-fix note (stale r_cut on a cache hit): the key used
+        # to omit ``rc``, even though PPPMSolver takes r_cut as a
+        # constructor argument and uses it for BOTH its real-space
+        # erfc sum and its minimum-image precondition check.  With
+        # the default (``ewald_alpha=None``) alpha is derived from
+        # rc, so rc changes were tracked indirectly through the
+        # alpha component; but with an EXPLICIT ``ewald_alpha`` --
+        # e.g. a real-space cutoff convergence study at fixed Ewald
+        # splitting -- nothing in the key varied with rc, so a
+        # second call at a different r_cut silently got back the
+        # solver built with the FIRST one.  Measured on a 1024-atom
+        # MgO cell at alpha=0.35: warming the cache at r_cut=5.0
+        # and then asking for r_cut=7.0 returned the r_cut=5.0
+        # energy bit-for-bit, an error of 730 eV out of 12271 eV.
+        # Worse, the cache hit also bypassed update_lattice()'s
+        # ``r_cut < min_i(d_i)/2`` validation entirely: an r_cut
+        # that a fresh solver correctly REJECTS with ValueError was
+        # accepted and silently used.  rc is rounded like alpha so
+        # float noise cannot fragment the cache.
+        cache_key = (mesh, pppm_order, round(alpha, 8),
+                     round(rc, 8), lattice.tobytes())
+        solver = _pppm_cache_get_or_build(
+            cache_key, lattice, alpha, mesh, pppm_order, rc)
+        if not np.allclose(solver.lattice, lattice, atol=1e-10):
+            solver.update_lattice(lattice)
+        e_c, f_c, s_c = solver.compute(positions, q,
+                                        neigh_list=neigh_list,
+                                        need_stress=need_stress)
+    else:
+        alpha = (5.0 / rc if ewald_alpha is None else ewald_alpha)
+        e_c, f_c, s_c = ewald_sum(
+            lattice, positions, q, alpha=alpha, r_cut=rc,
+            need_stress=need_stress)
+    return e_c, f_c, (s_c if need_stress else None)
+
+
 def compute_all_general(
         lattice: np.ndarray,
         positions: np.ndarray,
@@ -185,48 +238,12 @@ def compute_all_general(
     if charges is not None:
         q = np.array([charges.get(a, 0.0) for a in atom_types])
         if np.any(np.abs(q) > 1e-10):
-            if coulomb_method == "esm":
-                e_c, f_c, s_c = _esm_coulomb(esm).compute(
-                    lattice, positions, atom_types, q, need_stress=need_stress)
-            elif coulomb_method == "pppm":
-                alpha = (_pppm_alpha_from_accuracy(rc, pppm_accuracy)
-                         if ewald_alpha is None else ewald_alpha)
-                mesh = (_pppm_mesh_from_alpha(lattice, alpha, pppm_order,
-                                              pppm_accuracy)
-                        if pppm_mesh is None else pppm_mesh)
-                # Bug-fix note (stale r_cut on a cache hit): the key used
-                # to omit ``rc``, even though PPPMSolver takes r_cut as a
-                # constructor argument and uses it for BOTH its real-space
-                # erfc sum and its minimum-image precondition check.  With
-                # the default (``ewald_alpha=None``) alpha is derived from
-                # rc, so rc changes were tracked indirectly through the
-                # alpha component; but with an EXPLICIT ``ewald_alpha`` --
-                # e.g. a real-space cutoff convergence study at fixed Ewald
-                # splitting -- nothing in the key varied with rc, so a
-                # second call at a different r_cut silently got back the
-                # solver built with the FIRST one.  Measured on a 1024-atom
-                # MgO cell at alpha=0.35: warming the cache at r_cut=5.0
-                # and then asking for r_cut=7.0 returned the r_cut=5.0
-                # energy bit-for-bit, an error of 730 eV out of 12271 eV.
-                # Worse, the cache hit also bypassed update_lattice()'s
-                # ``r_cut < min_i(d_i)/2`` validation entirely: an r_cut
-                # that a fresh solver correctly REJECTS with ValueError was
-                # accepted and silently used.  rc is rounded like alpha so
-                # float noise cannot fragment the cache.
-                cache_key = (mesh, pppm_order, round(alpha, 8),
-                             round(rc, 8), lattice.tobytes())
-                solver = _pppm_cache_get_or_build(
-                    cache_key, lattice, alpha, mesh, pppm_order, rc)
-                if not np.allclose(solver.lattice, lattice, atol=1e-10):
-                    solver.update_lattice(lattice)
-                e_c, f_c, s_c = solver.compute(positions, q,
-                                                neigh_list=neigh_list,
-                                                need_stress=need_stress)
-            else:
-                alpha = (5.0 / rc if ewald_alpha is None else ewald_alpha)
-                e_c, f_c, s_c = ewald_sum(
-                    lattice, positions, q, alpha=alpha, r_cut=rc,
-                    need_stress=need_stress)
+            e_c, f_c, s_c = coulomb_term(
+                lattice, positions, atom_types, q, r_cut=rc,
+                ewald_alpha=ewald_alpha, coulomb_method=coulomb_method,
+                pppm_accuracy=pppm_accuracy, pppm_mesh=pppm_mesh,
+                pppm_order=pppm_order, neigh_list=neigh_list, esm=esm,
+                need_stress=need_stress)
             return (e_sr + e_c, f_sr + f_c,
                     s_sr + s_c if need_stress else None)
 

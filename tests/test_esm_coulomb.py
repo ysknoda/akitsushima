@@ -193,13 +193,18 @@ def test_kappa_refuses_esm():
         ThermalConductivityCalculator(lat, pos, t, _fn())
 
 
-def test_mlip_takes_no_coulomb_method():
+def test_mlip_takes_no_coulomb_method(tmp_path):
+    # a model trained on total energies; a Delta-learned model with a
+    # Coulomb baseline takes one (ADR-0075, tests/test_mlip_coulomb_delta.py)
+    from test_mlip_coulomb_delta import _acsf, _data
+
+    from akitsushima.fitting.models.atomic import AtomicELMModel
     from akitsushima.solvers.config_bridge import _build_force_fn_from_yaml
 
+    p = str(tmp_path / "x.npz")
+    AtomicELMModel(n_hidden=20, verbose=False).fit(_data(4, 1), _acsf()).save(p)
     with pytest.raises(ValueError, match="electrostatics"):
-        _build_force_fn_from_yaml(
-            {"type": "MLIP", "model": "x.npz", "coulomb_method": "esm"}
-        )
+        _build_force_fn_from_yaml({"type": "MLIP", "model": p, "coulomb_method": "esm"})
 
 
 @pytest.mark.slow

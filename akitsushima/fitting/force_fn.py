@@ -215,7 +215,14 @@ def make_force_fn(backend,
     # -- MLIP model ----------------------------------------
     if hasattr(backend, "descriptor_config"):
         from .mlip_engine import MLIPForceField
-        ff = MLIPForceField(backend)
+        # coulomb_method is "ewald" by default for every backend; for an MLIP
+        # only a Delta-learned model with a Coulomb baseline takes one
+        # (ADR-0075), so the default is passed on as "none given".
+        ff = MLIPForceField(
+            backend,
+            coulomb_method=(None if coulomb_method == "ewald" and esm is None
+                            else coulomb_method),
+            esm=esm, charges=charges)
         if r_cut is not None:
             ff.r_cut = float(r_cut)
         return ff
