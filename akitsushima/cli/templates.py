@@ -1664,6 +1664,10 @@ dataset:
   cross_check: true         # also read the other file; stop if any step disagrees
   energy:      wo_entropy   # wo_entropy | free | sigma0
   frames:      all          # all | last | first_last | <stride>
+  stress_frames: 0.02        # no S rows for frames with |V - V_first|/V_first above
+                             # this: ISIF 3 keeps the first cell's plane-wave basis,
+                             # a Pulay stress ~5 GPa x dV/V on GeSn at ENCUT 500
+                             # (0.02 -> 0.1 GPa; ADR-0074) | first_cell | all
   # isolated_atom_energy: {Si: -0.8}   # eV; target = (E - sum n_s E_s) / N
   # isolated_atom_energy: {Si: ./vasp_atoms/Si}   # or the atom's VASP run
   #                           # (its last step, read with `energy`; ADR-0026)

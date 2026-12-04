@@ -476,3 +476,39 @@ def test_atomic_nn_learns_and_is_deterministic():
     # 30 epochs from scratch: forces clearly below their spread
     y, lab, *_ = AtomicData(structs, ac).rows(0.1, 0.01)
     assert a._train_sc["F"]["RMSE"] < 0.5 * np.std(y[lab == "F"])
+
+
+def _models_for_partial_stress():
+    from akitsushima.fitting.models.ensemble import AtomicELMEnsemble
+
+    kw = {"r0": 0.1, "eps0": 0.01, "verbose": False}
+    out = [
+        AtomicELMModel(n_hidden=16, reg=1e-6, **kw),
+        AtomicQELMModel(n_hidden=16, reg=1e-6, **kw),
+        AtomicELMEnsemble(n_members=2, n_hidden=16, reg=1e-6, **kw),
+    ]
+    if HAS_TORCH:
+        from akitsushima.fitting.models.atomic_nn import AtomicNNModel
+
+        out.append(AtomicNNModel(hidden_layers=[8], epochs=2, batch_structures=4, **kw))
+    return out
+
+
+@pytest.mark.parametrize("m", _models_for_partial_stress(), ids=lambda m: type(m).__name__)
+def test_atom_centred_fit_takes_structures_without_stress_rows(m):
+    """ADR-0074: dataset drops the S rows of variable-cell frames, so a set
+    mixes structures with and without S rows."""
+    structs = _random_structs(12, 3)
+    for s in structs[1::2]:
+        s["ref_stress"] = None
+    m.fit(structs, _acsf())
+    sc = m.score_structures(structs)
+    pred = m.predict_structures(structs)
+    data = AtomicData(structs, _acsf(), cache=False)
+    y, lab, *_ = data.rows(m.r0, m.eps0)
+    assert len(pred) == len(y) and (lab == "S").sum() == 6 * 6
+    rmse_s = np.sqrt(np.mean((pred - y)[lab == "S"] ** 2))
+    assert sc["S"]["N"] == 36
+    assert sc["S"]["RMSE"] == pytest.approx(rmse_s, rel=1e-10)
+    tr = m._train_sc if hasattr(m, "_train_sc") else m.members[0]._train_sc
+    assert tr["S"]["N"] % 6 == 0 and tr["S"]["N"] < 6 * 12

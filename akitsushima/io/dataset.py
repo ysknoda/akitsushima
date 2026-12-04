@@ -250,17 +250,42 @@ def _write_split(out: str, items: list) -> None:
             for f in forces.reshape(-1):
                 w.writerow([f"{f:.10g}", "F", 1.0, k])
             s = it["frame"]["stress"]
-            if s is not None:
+            if s is not None and not it.get("drop_stress"):
                 for r, c in ((0, 0), (1, 1), (2, 2), (1, 2), (2, 0), (0, 1)):
                     w.writerow([f"{s[r, c]:.10g}", "S", 1.0, k])
             it["struct_idx"] = k
 
 
 
+def _stress_limit(stress_frames) -> float:
+    """dataset.stress_frames -> the largest |V - V_first| / V_first whose
+    stress is kept: inf ("all"), -1 ("first_cell": any changed cell is
+    dropped, the volume aside) or the number given (ADR-0074)."""
+    if isinstance(stress_frames, str):
+        v = stress_frames.strip().lower()
+        if v == "all":
+            return float("inf")
+        if v == "first_cell":
+            return -1.0
+        try:
+            stress_frames = float(v)
+        except ValueError:
+            stress_frames = None
+    if isinstance(stress_frames, bool) or stress_frames is None or not np.isfinite(
+        float(stress_frames)
+    ) or float(stress_frames) < 0:
+        raise ValueError(
+            "dataset.stress_frames must be all | first_cell | a number >= 0 "
+            f"(largest |dV/V_first| whose stress is kept), got '{stress_frames}'."
+        )
+    return float(stress_frames)
+
+
 def build_training_set(sources, output_dir="./training_set", reader="vasprun",
                        energy="wo_entropy", frames="all", isolated_atom_energy=None,
                        test_fraction=0.0, stratify="composition", seed=0,
-                       cross_check=True, extxyz_keys=None) -> dict:
+                       cross_check=True, extxyz_keys=None,
+                       stress_frames=0.02) -> dict:
     """Write a fit-layout training set from VASP runs; return a summary.
 
     sources : a run directory (holding vasprun.xml / OUTCAR) or a directory
@@ -278,13 +303,23 @@ def build_training_set(sources, output_dir="./training_set", reader="vasprun",
         given.  A path (a run directory or its OUTCAR) gives the energy of
         that run's last step, read with ``energy`` (ADR-0026).
     test_fraction, stratify ("composition" | "none"), seed : run-level split.
+    stress_frames : a number (default 0.02) | "first_cell" | "all"
+        (ADR-0074).  A VASP run that changes the cell (ISIF 3) keeps the
+        plane-wave basis of its first cell, so the stress of a later frame
+        carries a Pulay offset (GeSn, ENCUT 500 eV: ~ +5 GPa x dV/V_first,
+        ADR-0010 A6).  A number drops the S rows of frames with
+        |V - V_first| / V_first above it (0.02: offsets above ~0.1 GPa on
+        GeSn); "first_cell" drops them for every frame whose cell differs
+        from the first; their E and F rows always stay.  Not applied to
+        extxyz, whose frames need not come from one run.
 
     Writes ``output_dir/{train,test}/structures.csv``, ``<k>/POSCAR`` and
     ``output_dir/manifest.csv``; read them back with
     :func:`akitsushima.io.load_training_set`.  Raises ValueError or
     FileNotFoundError on bad input.  The summary has ``runs``, ``is_test``,
     ``species``, ``n_train`` / ``n_test`` (structures), ``target_min`` /
-    ``target_max`` (eV/atom) and ``min_half_width`` (A) and ``isolated_atom_energy`` ({species: eV}).
+    ``target_max`` (eV/atom) and ``min_half_width`` (A), ``isolated_atom_energy`` ({species: eV}) and
+    ``n_stress_dropped`` / ``n_variable_cell_runs`` (``stress_frames``).
     """
     from ..fitting.descriptors import sort_species
 
@@ -298,12 +333,14 @@ def build_training_set(sources, output_dir="./training_set", reader="vasprun",
         raise ValueError(f"dataset.energy must be one of {list(_ENERGY_KEYS)}, got '{energy}'.")
     if not sources:
         raise ValueError("dataset.sources is required (VASP run directories).")
+    max_dv = _stress_limit(stress_frames)
     sources = [sources] if isinstance(sources, str) else list(sources)
     e_atom = _resolve_isolated_atoms(isolated_atom_energy, energy)
     fname, read = _READERS[reader]
     runs = _find_runs(sources, fname)
 
     comps, run_items = [], []
+    n_dropped = n_varcell = 0
     ekey = "energy" if reader == "extxyz" else _ENERGY_KEYS[energy]
     for run in runs:
         if reader == "extxyz":
@@ -320,11 +357,23 @@ def build_training_set(sources, output_dir="./training_set", reader="vasprun",
             raise ValueError(f"{run}: no isolated_atom_energy for {missing}.")
         shift = sum(e_atom[t] for t in types) if e_atom else 0.0
         mine = []
+        cell0 = np.asarray(fr[0]["lattice"], float)
+        v0 = abs(np.linalg.det(cell0))
+        moved = [
+            not np.allclose(np.asarray(f["lattice"], float), cell0, rtol=0.0, atol=1e-6)
+            for f in fr
+        ]
+        dv = [abs(abs(np.linalg.det(np.asarray(f["lattice"], float))) - v0) / v0 for f in fr]
+        n_varcell += any(moved)
         for k in _select(fr, frames):
             f = fr[k]
+            drop = (reader != "extxyz" and moved[k] and f["stress"] is not None
+                    and dv[k] > max_dv)
+            n_dropped += drop
             mine.append({"run": run, "step": k + 1, "frame": f,
                          "e_raw": f[ekey],
-                         "target": (f[ekey] - shift) / f["natoms"]})
+                         "target": (f[ekey] - shift) / f["natoms"],
+                         "drop_stress": drop})
         run_items.append(mine)
         n = len(types)
         comps.append(tuple(types.count(sp) / n for sp in sort_species(types)))
@@ -356,4 +405,5 @@ def build_training_set(sources, output_dir="./training_set", reader="vasprun",
             "n_train": len(train), "n_test": len(test),
             "target_min": float(tgt.min()), "target_max": float(tgt.max()),
             "min_half_width": float(min(hw)),
-            "isolated_atom_energy": e_atom}
+            "isolated_atom_energy": e_atom,
+            "n_stress_dropped": int(n_dropped), "n_variable_cell_runs": int(n_varcell)}

@@ -183,9 +183,25 @@ def _prepare(model, structures, descriptor, weight_csv, val_fraction, val_seed):
     return data, y, lab, w_row, sid, ptr, tr, val
 
 
+def _present(J, lk):
+    """Mask of a structure's prediction (E, 3N F, 6 S) down to the rows its
+    data hold: a structure may lack F or S rows (e.g. ADR-0074 drops the S
+    rows of variable-cell frames)."""
+    return np.concatenate(
+        [[True], np.full(3 * len(J.sp), "F" in lk), np.full(6, "S" in lk)]
+    )
+
+
 def _scores(model, data, y, lab, ptr, structs, name):
     rows = np.concatenate([np.arange(ptr[k], ptr[k + 1]) for k in structs])
-    pred = np.concatenate([model._predict_structure(data.jac(k)) for k in structs])
+    pred = np.concatenate(
+        [
+            model._predict_structure(data.jac(k))[
+                _present(data.jac(k), lab[ptr[k] : ptr[k + 1]])
+            ]
+            for k in structs
+        ]
+    )
     return ELMModel._score(y[rows], pred, lab[rows], name)
 
 
@@ -359,12 +375,7 @@ class AtomicELMModel:
     def _struct_rows(self, J, k, y, lab, ptr):
         """Design rows matching the table rows ptr[k]:ptr[k+1] (F or S
         rows absent from the data are dropped)."""
-        A = self._design(J)
-        lk = lab[ptr[k] : ptr[k + 1]]
-        keep = np.concatenate(
-            [[True], np.full(3 * len(J.sp), "F" in lk), np.full(6, "S" in lk)]
-        )
-        return A[keep]
+        return self._design(J)[_present(J, lab[ptr[k] : ptr[k + 1]])]
 
     # ------------------------------------------------------------------
     def fit(

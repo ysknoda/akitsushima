@@ -66,6 +66,7 @@ def cmd_dataset(args) -> int:
         f"{'  minus isolated atoms ' + str(e_atom) if e_atom else '  (raw DFT, eV/atom)'}"
     )
     print(f"  Frames      : {sec.get('frames', 'all')}")
+    print(f"  Stress      : stress_frames {sec.get('stress_frames', 0.02)}")
 
     try:
         res = build_training_set(
@@ -74,7 +75,8 @@ def cmd_dataset(args) -> int:
             test_fraction=float(split.get("test_fraction", 0.0)),
             stratify=str(split.get("stratify", "composition")).lower(),
             seed=int(split.get("seed", 0)), cross_check=cross,
-            extxyz_keys=sec.get("extxyz_keys"))
+            extxyz_keys=sec.get("extxyz_keys"),
+            stress_frames=sec.get("stress_frames", 0.02))
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}")
         return 1
@@ -89,6 +91,16 @@ def cmd_dataset(args) -> int:
     print(f"  Train            : {n_tr_runs} runs, {res['n_train']} structures")
     print(f"  Test             : {len(runs) - n_tr_runs} runs, {res['n_test']} structures")
     print(f"  Target E/N       : {res['target_min']:.6f} .. {res['target_max']:.6f} eV/atom")
+    if res["n_variable_cell_runs"]:
+        print(
+            f"  Variable cell    : {res['n_variable_cell_runs']} runs change the cell; "
+            + (
+                f"S rows dropped for {res['n_stress_dropped']} frames "
+                f"(fixed-basis Pulay stress, ADR-0074; stress_frames: all keeps them)"
+                if str(sec.get("stress_frames", 0.02)).lower() != "all"
+                else "their S rows are kept (stress_frames: all)"
+            )
+        )
     print(f"  Min half width   : {res['min_half_width']:.4f} A")
     if r_cut is not None and res["min_half_width"] <= float(r_cut):
         print(
