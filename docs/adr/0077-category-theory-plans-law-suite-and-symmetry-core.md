@@ -1,0 +1,253 @@
+---
+status: proposed (2026-12-07, 0.4.0a26)
+---
+
+# Category-theory plans evaluated: a law suite over every registered potential, symmetry-derived basis counts and declared laws per fit; akitsushima hosts the shared symmetry core
+
+Nine AI-written documents (three each from ChatGPT, Claude and Gemini,
+kept outside the repository) propose applying category theory to
+atomistic simulation: groupoids for crystal symmetry, functors for
+physical quantities, sheaves for divide-and-conquer, monoids for
+structural edits.  This record rates every proposal that touches
+akitsushima, says which are taken up, and records why the rest are not,
+so that they are not re-proposed.  Grilling 2026-12-07, Q1-Q19, all as
+recommended.  The same session wrote amaterasu ADR-0023, mizuho
+ADR-0052, yamato ADR-0005, ashihara ADR-0019 and tamanoya ADR-0021.
+Implementation timing is the user's and is not decided here.
+
+## Premise (Q1)
+
+- **Rewriting a space group adds nothing by itself.**  Writing the
+  space group G as a one-object category BG, or a structure as the
+  action groupoid G x X (objects = sites, morphisms = operations), gives
+  no new information about an ideal crystal and saves no computation:
+  Wyckoff orbits (the connected components), site-symmetry groups (the
+  isotropy groups) and multiplicities are crystallography already.
+- **What can pay** is four levers: L1 local symmetry that survives when
+  the global group drops to P1; L2 relations between structures
+  (subgroups, orbit splitting, transformation paths); L3 laws used as
+  tests and constraints; L4 the method hierarchy (DFT -> tight binding
+  -> force field / MLIP) with an explicit statement of what each step
+  preserves.
+- **Not claimed**: no speed-up of finite-temperature MD (thermal motion
+  removes local symmetry); no exact reduction on relaxed or thermally
+  disordered structures (equivalence within a tolerance is not
+  transitive, so it is not a groupoid).
+- **Novelty.**  A literature survey of 2026-12-07 found no published
+  application of category theory to the core of DFT, MD or MLIP.  There
+  is room; there is also no evidence that it pays.
+
+## Sources
+
+| Code | Document |
+|---|---|
+| Cl-A | Claude: category theory for atomistic simulation (MLIP, DFT) |
+| Cl-F | Claude: category theory for force fields and tight binding |
+| Cl-X | Claude: crystal structures as categories |
+| Gp-M | ChatGPT: categorical atomistic simulation methodology |
+| Gp-P | ChatGPT: research proposal |
+| Gm-A | Gemini: design document for a categorical simulation platform |
+| Gm-T | Gemini: categorical force field and TB/DFTB design |
+| Gm-X | Gemini: representative crystal structures |
+
+Sections are cited as Cl-F C2, Gp-M App. B and so on.
+
+## How the ratings were made (Q2, Q6)
+
+- **Seven axes, three levels (L/M/H)**, as in amaterasu ADR-0012:
+  difficulty (Dif), expected effect (Eff), academic impact (Imp),
+  novelty (Nov), risk (Rsk), verifiability (Ver), reuse of existing code
+  (Reu).  Dif and Rsk: H is bad.  Ver here means: checkable against an
+  analytic potential (pair, SW) or by finite differences.
+- **No weighted sum.**  Conflicts with an ADR -> verifiable? ->
+  (Eff + Imp) / Dif -> risk breaks ties.
+- **Groups**: A = already decided (rated for comparison, not
+  re-decided); B = practical track; C = research track; rejected, each
+  with a re-evaluation trigger.
+- **Every adopted item states five things**: the morphisms or laws it
+  uses, a baseline, a numeric metric, an ablation (the same run without
+  the categorical part) and a stop criterion.
+- Novelty is judged from the survey above; (U) marks a judgement under
+  90 % confidence.
+
+## Ratings
+
+### A -- already decided
+
+| ID | Idea (source) | Dif | Eff | Imp | Nov | Rsk | Ver | Reu | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| A1 | Site-symmetry groups and orbits to cut phonon displacements and strains (Cl-A A1, Gp-M §3.2) | M | M | L | L | L | H | H | decided, ADR-0040 |
+| A2 | Delta learning on a physical baseline as one step of the method hierarchy (Cl-A A2, Gm-A §3.3) | M | M | L | L | L | H | H | decided, ADR-0014 / ADR-0075 |
+| A3 | Transition states and rates (the rate half of Cl-F C4) | M | M | L | L | L | H | H | decided, ADR-0062..0067 |
+
+### B -- practical track
+
+| ID | Idea (source) | Dif | Eff | Imp | Nov | Rsk | Ver | Reu | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| a1 | Law suite over every registered potential; detailed balance for GCMC and anneal (Gp-M App. B, Cl-F §3.2, the additivity test of Cl-F C3) | L-M | M | L | L | L | H | H | **adopt, P1** |
+| a2 | Basis-function counts derived by orbit counting and checked against the implementation (Cl-F C2) | M | L-M | L | L-M (U) | L | H | M | **adopt, P2** |
+| a3 | Each fit declares which laws hold exactly and which approximately (Cl-F §6 hierarchy, Cl-A §3.2) | L | L-M | L | L | L | H | H | **adopt, P3** |
+
+### C -- research track
+
+| ID | Idea (source) | Dif | Eff | Imp | Nov | Rsk | Ver | Reu | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| a4 | Active learning skips candidates whose local-environment classes the training set already has (Cl-A A1 local-symmetry classes, Gp-M §4) | M | M (U) | M | M (U) | M | H | M | **adopt, research first** |
+| R4 | Sheaf-structured MLIP for long-range interactions and charge equilibration (Cl-A A3) | H | M | M | M (U) | H | M | L | hold |
+| R7 | Atom-type refinement poset with Kan extension for parameter inheritance (Cl-F C1) | M | M (U) | M | M (U) | M | H | M | hold |
+| R8 | Design space of many-body aggregation by commutative monoids (Cl-F C5) | M | L | L | L | M | H | M | hold |
+| R5 | Bond-order potentials derived from the path category and moment expansion (Cl-F P1) | H | M | H | M (U) | H | M | L | hold: needs amaterasu's tight-binding theory |
+| SQE | Extensivity as a strong monoidal functor; split-charge equilibration (Cl-F C3) | -- | -- | -- | -- | -- | -- | -- | hold: no charge-equilibration model here; the additivity test itself joins a1 |
+
+### Rejected
+
+| ID | Idea (source) | Reason |
+|---|---|---|
+| X-cocycle | 1-cocycle condition for Delta learning, Delta(x->y) + Delta(y->z) = Delta(x->z) (Cl-A A2) | Holds automatically for every model that predicts absolute energies, which all of akitsushima's Delta models do (ADR-0014, ADR-0075); a test of it checks nothing |
+| X-proj | Hard projection of forces onto the fixed subspace of the site-symmetry group (Cl-A A1) | For an exactly invariant potential on an exactly symmetric structure the forces are already in that subspace; on an approximately symmetric one, projecting removes real forces and changes the physics |
+| X-catmlip | An MLIP built from morphism features, evaluated on representative atoms only (Gp-P §4 CAS-P, Gm-A §3.1) | Equivariant message passing in categorical words; it adds no computational content beyond the invariance existing architectures already enforce, and representative-only evaluation is X2 |
+| X2 | Exact quotient reduction (Gm-A §3.1, §6) | Exact only on reference structures; on relaxed ones the equivalence has a tolerance and is not transitive |
+| X3 | An in-house reverse-derivative category (Cl-A §2.5) | Analytic derivatives checked by finite differences, and torch autograd, already exist |
+| X4 | Displacements and strains as natural transformations (Gm-A §3.1, Gm-T §3.1(2)) | They are coordinates of a symmetry-invariant subspace, not natural transformations; no commutative diagram is defined |
+| X6 | Force-field / tight-binding coupling as a pushout that "guarantees" consistency (Gm-T §4) | No computational content beyond subtractive ONIOM |
+| X-kmc | Event catalogue for kinetic Monte Carlo from a reaction category (the catalogue half of Cl-F C4) | akitsushima has no KMC engine |
+| X-cg | Coarse-graining monoid and commuting coarse-grained force fields (Cl-A A5, Cl-F C6) | akitsushima has no coarse-grained model |
+
+## Decisions
+
+1. **P1 -- a1, the law suite (K4).**
+   - *Laws.*  For every potential in `fitting/registry.py`: energy
+     invariant and forces equivariant under translation, rotation,
+     permutation of like atoms, re-wrapping of periodic images and a
+     unimodular change of the cell basis -- each as identity, inverse
+     and composition of two operations; stress transforms as a rank-2
+     tensor; forces and stress equal finite-difference derivatives of
+     the energy; energy and forces continuous at the cutoff; two
+     fragments farther apart than the cutoff give
+     E(A + B) = E(A) + E(B) (long-range Coulomb and ESM terms are
+     exempt and are checked against their analytic interaction
+     instead).  For the Metropolis moves of GCMC (`solvers/gcmc.py`)
+     and anneal (`solvers/global_opt.py`): detailed balance,
+     pi(x) P(x->y) = pi(y) P(y->x), evaluated exactly on a small
+     discrete system.
+   - *Baseline.*  The existing per-potential tests.  A keyword count
+     over `tests/` on 2026-12-07 found finite differences in 32 files,
+     translation in 18, rotation in 15, permutation in 10, additivity in
+     7, continuity at the cutoff in 1 and detailed balance in none (a
+     guide, not an audit).
+   - *Metric.*  Violations found, per law and per potential; wall time
+     added to the full suite (1613 tests, 31 min on 2026-12-04).
+   - *Ablation.*  The existing tests alone: what a1 finds that they do
+     not.
+   - *Stop.*  If a1 adds more than 10 % to the full suite's wall time,
+     the expensive laws move behind a pytest marker rather than being
+     dropped.
+2. **P2 -- a2, basis counts (K5).**
+   - *Laws.*  The number of linearly independent basis functions of the
+     linear and quadratic atom-centred models (ADR-0076) and of MTP
+     (ADR-0038) equals the number of orbits of the species-labelled
+     neighbour patterns under the model's symmetry (permutation of like
+     species, rotation); equivalently, the numerical rank of the
+     descriptor matrix on generic configurations.
+   - *Baseline.*  The feature count each model declares.
+   - *Metric.*  Counted orbits, numerical rank and declared count agree.
+   - *Ablation.*  Counting without the species permutation shows which
+     equalities come from symmetry.
+   - *Stop.*  A model whose count cannot be derived (random ELM
+     features) is excluded and says so; no count is guessed.
+3. **P3 -- a3, declared laws per fit (K8).**
+   - *Laws.*  Every fit report lists each a1 law as exact,
+     approximate or not applicable, next to a1's result; for Delta
+     models it also names which interaction sits in the baseline and
+     which in the learned part.
+   - *Baseline.*  Today's fit reports, which declare nothing.
+   - *Metric.*  Laws declared exact that a1 finds violated: must be 0.
+   - *Ablation.*  A report without declarations, where a failing exact
+     law cannot be told from an expected approximate one.
+   - *Stop.*  If the declarations cannot be generated from the model's
+     own metadata and would have to be written by hand per fit, the
+     item stops at a per-model table in the documentation.
+4. **Research -- a4, local-environment classes in active learning
+   (K3).**
+   - *Morphisms.*  Atomic environments are clustered by descriptor
+     within a tolerance into local-symmetry classes; each class has a
+     representative, and morphisms run only between a member and its
+     representative, because equivalence within a tolerance is not
+     transitive.  A candidate whose multiset of classes the training set
+     already covers is not sent for labelling.
+   - *Baseline.*  ADR-0037's loop: ensemble-uncertainty selection and
+     random selection, with the SW potential as the synthetic oracle.
+   - *Metric.*  Oracle calls needed to reach the same validation force
+     error.
+   - *Ablation.*  The same loop without the class filter.
+   - *Stop.*  No reduction beyond the spread over five seeds.
+5. **akitsushima hosts the shared symmetry core (Q10).**  The reference
+   implementation of K1 (structures as G-sets: Wyckoff orbits,
+   site-symmetry groups, multiplicities, identity keys), K2 (the
+   subgroup category: t- and k-subgroups, index, orbit splitting by
+   double cosets, transformation paths as spans), K3 (local-symmetry
+   classes), K4 (the law suite of decision 1) and K5 (pattern counts of
+   decision 2) lives here, behind the `symmetry` extra (spglib, as in
+   ADR-0040).  Other packages copy it and prove the copy with the
+   conformance fixtures, as amaterasu already does for the solver port
+   (amaterasu ADR-0013).  A shared package is considered only if three
+   or more copies start to diverge.
+   - spglib gives operations, not group-subgroup relations, so K2 is
+     written here: t-subgroups by enumerating subgroups of the factor
+     group G/T (order at most 48), k-subgroups by enumerating
+     superlattices; the double-coset count |H\G/G_x| is taken in the
+     finite factor group G/T_H.
+   - K3 clusters first and keeps morphisms to representatives only
+     (decision 4).
+6. **Conformance fixtures (Q11).**  Generated here, written as JSON to
+   `tests/data/` with the spglib version, and copied by every package
+   that ports the core.  All values below were computed with spglib
+   2.7.0 on 2026-12-07.
+   - *K1*: ten structures -- SC 221, FCC 225, BCC 229 (one orbit each,
+     site symmetry m-3m, 1 atom in the primitive cell); HCP 194 (2c,
+     -6m2, 2 atoms); diamond 227 (8a, -43m, 2); zinc blende 216 (4a and
+     4c, -43m, 2); wurtzite 186 (two 2b orbits, 3m., 4); graphite 194
+     (2b and 2c, both -6m2, 4); lonsdaleite 194 (4f, 3m., 4); AA
+     graphene 191 (2c, -6m2, 2).  The lattice parameters are
+     placeholders chosen to avoid accidental symmetry; the results do
+     not depend on them.
+   - *K2*: diamond 227 -> zinc blende 216, a t-subgroup of index 2 (48
+     -> 24 operations in the primitive cell); AlB2-type 191 ->
+     ZrBeSi-type 194 with c doubled, a k-subgroup of index 2 (in the
+     doubled cell the child's 24 operations are a subset of the
+     parent's 48); the Bain path, a body-centred tetragonal cell giving
+     229 at c/a = 1, 139 at 1.2 and 225 at sqrt(2).
+   - *K3*: a Si 2x2x2 conventional cell (64 atoms) with one atom
+     removed -- P-43m (215), nine orbits of sizes 1, 3, 3, 4, 4, 12, 12,
+     12, 12 (63 atoms), site symmetries -43m, -42.m, .3m and ..m.
+   - *K1/K5*: decorations of a tetrahedral cluster.  The regular fcc
+     tetrahedron (vertex group of order 24): 16 binary decorations in 5
+     orbits, 81 ternary in 15.  The irregular bcc tetrahedron (four
+     edges sqrt(3) a / 2, two edges a; vertex group of order 8): 6
+     binary orbits, the 2:2 composition splitting into orbits of size 2
+     and 4, and 21 ternary orbits.
+7. **Dependencies (Q18).**  a1 and a3 depend on nothing outside this
+   package.  The core of decision 5, its fixtures and a2 come next; the
+   packages that copy the core (tamanoya, yamato, mizuho) wait for them.
+   a4 waits for K3.
+
+## Consequences
+
+- akitsushima becomes the package whose symmetry code other packages
+  copy, so a change to K1-K5 here is a change to their fixtures.
+  Regenerating the fixtures is a deliberate act, recorded in the commit
+  that does it.
+- The `symmetry` extra stays optional: the law suite of decision 1
+  needs no spglib; only K1-K3 and the fixtures do.
+
+## Re-evaluation triggers
+
+- X-cocycle: a model that predicts energy *differences* directly (for
+  example between a structure and its edited version).
+- SQE: a charge-equilibration model (QEq or similar) being added.
+- R5: amaterasu's tight-binding theory existing (amaterasu ADR-0015).
+- R4: a4 or the fixed-charge electrostatics MLIP (ADR-0075) showing
+  that short-range locality is the limiting error.
+- R7: a multi-species classical fit (ADR-0015) failing for lack of
+  data on rare type combinations.
+- X-kmc, X-cg: a KMC engine or a coarse-grained model being added.

@@ -418,3 +418,30 @@ Tier 1 analytic signals; Tier 2 / 2a akitsushima classical MD against the
 harmonic `dielectric` values and the force-based value; Tier 3 / 3a VASP
 AIMD against DFPT and the force-based value; Tier 4 experiment, shown
 only.
+
+### Symmetry and laws (ADR-0077)
+
+**Law test**:
+A test of a property every energy model must have by construction --
+invariance under translation, rotation, permutation of like atoms,
+re-wrapping and a change of cell basis; derivatives equal to finite
+differences; continuity at the cutoff; additivity of separated
+fragments; detailed balance of a Monte Carlo move.
+_Avoid_: sanity check, physics test
+
+**Declared law**:
+A law a fit states that its model satisfies exactly, as opposed to
+approximately or not at all; reported next to the law test's result.
+
+**Local-symmetry class**:
+A set of atomic environments that are equivalent within a tolerance,
+fixed by clustering their descriptors and named by one representative.
+Equivalence within a tolerance is not transitive, so membership is
+always decided against the representative.
+_Avoid_: local symmetry group (exact only on an ideal structure)
+
+**Conformance fixture**:
+A structure with its symmetry results computed once here and copied
+into every package that ports the symmetry core, so that each copy is
+checked against the same numbers.
+_Avoid_: golden reference (used for the amaterasu solver port)
