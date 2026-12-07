@@ -157,7 +157,7 @@ def _structures_and_descriptor(desc_cfg, csv_path, poscar_dir, species, verbose)
             f"mlip.descriptor.type '{kind}' is not supported "
             f"(in-package descriptors: acsf)."
         )
-    return structs, ACSF.from_grid(
+    desc = ACSF.from_grid(
         desc_cfg.get("species", species),
         desc_cfg["r_cut"],
         desc_cfg.get("g2"),
@@ -165,6 +165,12 @@ def _structures_and_descriptor(desc_cfg, csv_path, poscar_dir, species, verbose)
         desc_cfg.get("g5"),
         desc_cfg.get("inner_cutoff"),
     )
+    if verbose:
+        declared, rank = desc.angular_rank()
+        if rank < declared:
+            print(f"  Note: {declared - rank} of {declared} angular ACSF columns per "
+                  f"atom are exact linear combinations of the others (ADR-0077 a2).")
+    return structs, desc
 
 
 def _physics(ml, species, r_cut=None, atomic=True):

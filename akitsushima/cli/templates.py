@@ -835,7 +835,7 @@ mlip:
   #   g2: {eta: [12.5], rs: [2.0, 2.2, 2.4, 2.6, 2.8, 3.0, 3.2, 3.4, 3.6]}
   #   # G5 (no r_jk term): with r_c = 3.771 A two neighbours of a Si atom
   #   # are 3.84 A apart, so G4's fc(r_jk) would drop the bond angles.
-  #   g5: {eta: [0.0, 0.05], zeta: [1, 2, 4], lambda: [-1, 1]}
+  #   g5: {eta: [0.0, 0.05], zeta: [1, 3, 5], lambda: [-1, 1]}
   #   inner_cutoff: [1.8, 2.0]  # pairs < 1.8 A leave G (ADR-0014); use with
   #                             # mlip.baseline covering that range
   # write_table: false       # also write the descriptor table CSV
@@ -1703,7 +1703,7 @@ active:
       type: acsf
       r_cut: 5.0
       g2: {eta: [12.5], rs: [2.0, 2.4, 2.8, 3.2, 3.6, 4.0, 4.4, 4.8]}
-      g5: {eta: [0.0, 0.05], zeta: [1, 2, 4], lambda: [-1, 1]}
+      g5: {eta: [0.0, 0.05], zeta: [1, 3, 5], lambda: [-1, 1]}
     # isolated_atom_energy / baseline / reg_search / ...: as in mlip
   explore:                        # in cells DFT can label (<= 64 atoms)
     - name: md900

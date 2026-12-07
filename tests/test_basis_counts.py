@@ -154,3 +154,54 @@ def test_random_configurations_respect_min_distance():
         d = (frac[:, None] - frac[None] + 0.5) % 1 - 0.5
         r = np.linalg.norm(d @ L, axis=2) + np.eye(len(pos)) * 99
         assert r.min() >= 1.6 and len(types) == len(pos)
+
+
+def test_acsf_angular_rank_and_exact_dependency():
+    """ACSF.angular_rank (used for the CLI note) and the identity behind
+    it: G(1,+) - G(1,-) = G(2,+) - G(2,-) column by column."""
+    g2 = {"eta": [12.5], "rs": [2.2, 2.6]}
+    old = ACSF.from_grid(
+        ["Si"],
+        3.771,
+        g2=g2,
+        g5={"eta": [0.0, 0.05], "zeta": [1, 2, 4], "lambda": [-1, 1]},
+    )
+    new = ACSF.from_grid(
+        ["Si"],
+        3.771,
+        g2=g2,
+        g5={"eta": [0.0, 0.05], "zeta": [1, 3, 5], "lambda": [-1, 1]},
+    )
+    g4 = ACSF.from_grid(
+        ["Ge", "Sn"], 5.0, g2=g2, g4={"eta": [0.05], "zeta": [1, 2], "lambda": [-1, 1]}
+    )
+    assert old.angular_rank() == (12, 10)
+    assert new.angular_rank() == (12, 12)
+    assert g4.angular_rank() == (12, 9)  # 3 species pairs x (4 declared, 3 independent)
+
+    rng = np.random.default_rng(0)
+    a = 5.43
+    pos = np.array(
+        [
+            [0, 0, 0],
+            [0.25, 0.25, 0.25],
+            [0.5, 0.5, 0],
+            [0.75, 0.75, 0.25],
+            [0.5, 0, 0.5],
+            [0.75, 0.25, 0.75],
+            [0, 0.5, 0.5],
+            [0.25, 0.75, 0.75],
+        ]
+    )
+    pos = (pos + rng.normal(scale=0.02, size=pos.shape)) * a
+    G = old.atomic(np.eye(3) * a, pos, ["Si"] * 8)
+    names = old.feature_names()[: old.n_per_atom]
+    col = {n.split("_", 2)[2]: k for k, n in enumerate(names) if n.startswith("Si:g5")}
+    for eta in ("0", "0.05"):
+
+        def c(z, sign, eta=eta):
+            return G[:, col[f"eta{eta}_zeta{z}_lam{sign}1"]]
+
+        lhs, rhs = c(1, "+") - c(1, "-"), c(2, "+") - c(2, "-")
+        assert np.abs(lhs).max() > 0
+        assert np.allclose(lhs, rhs, rtol=1e-12, atol=1e-12 * np.abs(lhs).max())
