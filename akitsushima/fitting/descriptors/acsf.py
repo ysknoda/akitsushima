@@ -950,6 +950,24 @@ class ACSF:
         n = len(self.species)
         return n * len(self.g2) + len(self._pairs) * len(self._angular)
 
+    def angular_rank(self) -> tuple:
+        """(declared, independent) angular columns per atom.
+
+        Within one (eta, G4 / G5) group every term shares the radial
+        factor, so the columns are exactly linearly dependent whenever
+        the (1 + lambda cos)^zeta span fewer functions than there are
+        terms -- e.g. zeta {1, 2, 4} x lambda +-1 spans 5 of 6, because
+        G(1,+) - G(1,-) = G(2,+) - G(2,-) (ADR-0077 a2).
+        """
+        from ...symmetry.basis_counts import angular_span_rank
+
+        groups = {}
+        for eta, zeta, lam, jk in self._angular:
+            groups.setdefault((eta, jk), []).append((zeta, lam))
+        n = len(self._pairs)
+        declared = n * len(self._angular)
+        return declared, n * sum(angular_span_rank(v) for v in groups.values())
+
     @property
     def n_features(self) -> int:
         """Width of the structure descriptor d."""

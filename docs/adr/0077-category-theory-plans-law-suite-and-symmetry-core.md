@@ -319,6 +319,59 @@ Decisions 5, 6 and 2 implemented; decisions 1, 3 and 4 not started.
   k (k + 1) / 2 squared projections have that rank (k = 7: 28; ablation
   49).  The ELM's random units are excluded (stop condition).
 
+## a2 addendum: the G5 template grid (2026-12-07)
+
+Grilling Q1-Q12 (2026-12-07) on the a2 finding:
+
+- **Q1** The redundancy is in the parameter grid, not in Behler's G5:
+  with integer zeta the functions (1 + lambda cos)^zeta of one eta span
+  at most max(zeta) + 1 dimensions, and zeta 1 and 2 with both lambdas
+  always give G(1,+) - G(1,-) = G(2,+) - G(2,-) (= 2 D_1).  No angular
+  information is missing.  The same holds for G4.
+- **Q2 / Q4 / Q11** Decide by measurement: three arms per eta, zeta
+  {1, 2, 4} x +-1, the same minus (1, -1) (5 columns, built from the
+  explicit term list), zeta {1, 3, 5} x +-1 (6 columns, rank 6); SW Si
+  (the Si template, 60 / 20 structures) and GeSn (ADR-0076 settings,
+  563 / 82); linear, quadratic, ELM 400 (seeds 42 / 1 / 2).  Adopt
+  {1, 3, 5} if F is not worse (within the seed spread) and G5 time
+  <= 1.3x.
+- **Q3 / Q8** Only new configurations change: model files keep their
+  descriptor; the tests keep their grids; numbers measured before are
+  6-column {1, 2, 4} numbers.
+- **Q5** `mlip` prints one note when a configured ACSF has exactly
+  dependent angular columns (`ACSF.angular_rank`).
+- **Q6 / Q7 / Q10** G4 too; the README G4 example zeta {1, 2} (rank 3 of
+  4) becomes {1, 3} (4 of 4); templates zeta {1, 2, 4} become {1, 3, 5}.
+  Rank of candidate grids (`angular_span_rank`): {1,2,4} 5, {1,3,4} 5,
+  {1,2,5} 5, {1,3,5} 6, {1,4,6} 6, {2,4,6} 6 (of 6); {1,2} 3, {1,3} 4
+  (of 4).
+
+Test F RMSE [eV/A] (ELM: range over seeds; the others seed-free):
+
+| data | model | {1,2,4} | minus (1,-1) | {1,3,5} |
+|---|---|---|---|---|
+| SW Si | linear | 0.00332 | 0.00332 | 0.00256 |
+| | quadratic | 0.00164 | 0.00161 | 0.00129 |
+| | ELM | 0.0034-0.0049 | 0.0025-0.0076 | 0.0033-0.0073 |
+| GeSn | linear | 0.0890 | 0.0890 | 0.0902 |
+| | quadratic | 0.0459 | 0.0460 | 0.0432 |
+| | ELM | 0.0775-0.0779 | 0.0759-0.0795 | 0.0763-0.0780 |
+
+GeSn E [meV/atom]: linear 2.82 / 2.82 / 2.37, quadratic 1.16 / 1.16 /
+1.18, ELM 1.01-1.13 / 0.95-1.17 / 0.82-0.97.  Condition number of the
+standardised training descriptors: SW Si 5.6e15 / 2.8e5 / 3.3e6, GeSn
+1.7e16 / 8.9e4 / 4.7e5.  G5-only descriptor + Jacobian time over the
+training set (median of 7 interleaved rounds): SW Si 0.061 / 0.064 /
+0.068 s, GeSn 1.14 / 1.09 / 1.32 s ({1,3,5} 1.16x).
+
+Reading: the dependent column does no harm (linear fits agree to 7
+digits; ridge absorbs it).  {1, 3, 5} improves 4 of 6 (data, model)
+cases, ties the ELMs and is 1.3 % worse in F for the GeSn linear model,
+whose E improves 16 %.  The rule taken strictly fails on that one case;
+the user adopted {1, 3, 5} anyway (2026-12-07).  Scripts (untracked):
+`g5_arms.py` (fits) and `g5_time.py` (clean timing; the first timing
+ran alongside a test run and was discarded); 0.4.0a27.
+
 ## Consequences
 
 - akitsushima becomes the package whose symmetry code other packages

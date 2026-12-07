@@ -317,6 +317,12 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a27 (ADR-0077 a2): the ACSF templates use G5 zeta {1, 3, 5}
+> instead of {1, 2, 4} (whose 6 columns per eta held one exact linear
+> dependency); GeSn test F quadratic 0.046 -> 0.043 eV/A.  `mlip` notes
+> exactly dependent angular columns of a configured ACSF.  Existing
+> models are unchanged.
+>
 > 0.4.0a26 (ADR-0076): `mlip: {form: atom_centred, model: linear}`, a
 > ridge linear site-energy model, and with `quadratic: true` all quadratic
 > terms of the top k (<= 140) whitened ACSF directions.  Test F, linear /
@@ -660,7 +666,7 @@ for _ in range(8):
 # Descriptor and model.  A pair baseline (e.g. ZBL) and isolated-atom
 # energies go in the constructor: AtomicELMModel(baseline=..., isolated_atom_energy=...).
 acsf = ACSF.from_grid(["Si"], 3.771, g2={"eta": [4.0], "rs": [2.2, 2.6, 3.0, 3.4]},
-                      g4={"eta": [0.05], "zeta": [1, 2], "lambda": [-1, 1]})
+                      g4={"eta": [0.05], "zeta": [1, 3], "lambda": [-1, 1]})
 model = AtomicELMModel(n_hidden=64, seed=42, verbose=False).fit(structures, acsf)
 print(model.score_structures(structures, acsf)["F"]["RMSE"], "eV/A training force RMSE")
 model.save("si_model.npz")
