@@ -1,0 +1,85 @@
+{
+ "schema": "akitsushima-symmetry-conformance/1",
+ "source": "akitsushima ADR-0077 decision 6",
+ "category": "K2 span",
+ "description": "The Bain path as a span 229 <- 139 -> 225: a body-centred tetragonal cell (a = 1) at c/a = 1, 1.2 and sqrt(2).  In the 2-atom conventional cell only the operations that preserve the tetragonal cell lattice are integer matrices (225 shows 32); in the primitive cell (rows of P times the conventional lattice) every operation is, and both legs have index 3.",
+ "spglib_version": "2.7.0",
+ "generated_by": "python -m akitsushima.symmetry.fixtures",
+ "conventions": "Lattice vectors are rows [A]; positions are fractional; an operation (R, t) acts on fractional column vectors as f' = R f + t, t modulo 1.  Orbit sizes are per cell as given; n_o is per primitive cell; |G_x| is the order of the site's point group.",
+ "laws": [
+  "apex operations are a subset of each end's operations in the common cell",
+  "index = |end| / |apex| (3 and 3 in the primitive cell)"
+ ],
+ "symprec": 1e-05,
+ "c_over_a": [
+  1.0,
+  1.2,
+  1.4142135624
+ ],
+ "species": [
+  26
+ ],
+ "conventional": {
+  "cell": "diag(1, 1, c/a), 2 atoms",
+  "frac_positions": [
+   [
+    0,
+    0,
+    0
+   ],
+   [
+    0.5,
+    0.5,
+    0.5
+   ]
+  ],
+  "left": {
+   "number": 229,
+   "international": "Im-3m",
+   "n_ops": 96
+  },
+  "apex": {
+   "number": 139,
+   "international": "I4/mmm",
+   "n_ops": 32
+  },
+  "right": {
+   "number": 225,
+   "international": "Fm-3m",
+   "n_ops": 32
+  },
+  "apex_in_left": true,
+  "apex_in_right": true,
+  "index_left": 3,
+  "index_right": 1
+ },
+ "primitive": {
+  "cell": "P @ diag(1, 1, c/a), P = 1/2 [[-1,1,1],[1,-1,1],[1,1,-1]]",
+  "frac_positions": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "left": {
+   "number": 229,
+   "international": "Im-3m",
+   "n_ops": 48
+  },
+  "apex": {
+   "number": 139,
+   "international": "I4/mmm",
+   "n_ops": 16
+  },
+  "right": {
+   "number": 225,
+   "international": "Fm-3m",
+   "n_ops": 48
+  },
+  "apex_in_left": true,
+  "apex_in_right": true,
+  "index_left": 3,
+  "index_right": 3
+ }
+}

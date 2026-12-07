@@ -231,6 +231,94 @@ Sections are cited as Cl-F C2, Gp-M App. B and so on.
    packages that copy the core (tamanoya, yamato, mizuho) wait for them.
    a4 waits for K3.
 
+## Stage 1: symmetry core, fixtures and a2 (2026-12-07)
+
+Decisions 5, 6 and 2 implemented; decisions 1, 3 and 4 not started.
+
+- **Where.**  `akitsushima/symmetry/`, one module per part so that a
+  package can copy only what it needs: `gset.py` (K1), `subgroups.py`
+  (K2), `local.py` (K3), `patterns.py` (K5), `basis_counts.py` (a2),
+  `fixtures.py` (decision 6).  It builds on `solvers/symmetry.py`
+  (`require_spglib`, the atom mapping of ADR-0040/0041).  Only K1, the
+  spglib-facing helpers of K2 (`space_group_of_ops`,
+  `transformation_span`) and the fixture generator need spglib; the
+  package imports without it (tested).
+- **K1.**  The operations of G / T_cell, the atom permutations, the
+  orbits as connected components, |G_x| as the stabiliser's size.  Laws:
+  orbits partition the atoms; size x |G_x| = n_ops in any cell; and
+  n_o x |G_x| = |P| in the primitive cell.  A cell whose lattice does
+  not carry the whole point group (fcc as a bct cell: 32 of 96
+  operations) is flagged `complete = False`.  Two keys:
+  `wyckoff_key` (number, (species, letter)) is setting dependent;
+  `identity_key` (number, (species, n_o, |G_x|)) is not -- an origin
+  shift of zinc blende exchanges the letters a / c but keeps it.
+- **K2.**  `FactorGroup` (operations modulo a lattice, closure checked,
+  multiplication table).  t-subgroups: every subgroup of G / T by joins
+  of cyclic subgroups (98 for m-3m).  k-subgroups: Hermite normal forms
+  of determinant n (counts 1, 7, 13, 35, 31, 91, 57, 155 for n = 1..8,
+  the number of sublattices of Z^3), those invariant under the point
+  group, and the complements of T / T' in G / T' (one translation coset
+  chosen per generator, then closed).  Wyckoff splitting from the
+  permutations of H, checked against |H\G/G_x| counted in the finite
+  factor group.  Space-group types of subgroups come from spglib and
+  need the lattice (without it spglib misnamed some k-subgroups of
+  Im-3m).  Checks against International Tables: maximal t-subgroups of
+  Fd-3m are 203, 210, 216, 3 x 141, 4 x 166; of P6_3mc, 173, 156, 159,
+  3 x 36; the index-2 k-subgroups of Im-3m are 221-224, of P6/mmm with
+  c doubled 191-194 (two each), of Pm-3m with the F sublattice 225, 226.
+- **K3.**  Leader clustering in atom order: a descriptor screen, then an
+  explicit isometry (frame of two neighbours, both handednesses,
+  Procrustes refinement) to the representative only.  The morphism is
+  stored; members are never compared with each other.  Laws tested on
+  the Si vacancy cell: every Wyckoff orbit lies in one class; classes
+  refine as the radius grows (2, 3, 4, 6, 7, 9 classes at 2.5, 4, 5,
+  6, 7, 8 A);
+  from 8 A on, at tol 1e-4..1e-9 A, the classes are the nine orbits;
+  composed morphisms Q_j^T Q_i map member onto member on this ideal
+  structure; the local automorphism group's order is a multiple of
+  |G_x| and does not grow with the radius.  A copy rattled by 1e-3 A is
+  P1 for spglib at symprec 1e-5, and its classes at tol 2e-2 A are the
+  nine ideal orbits (the L1 recovery the framework hoped for, on one
+  case).
+- **Fixtures** (`tests/data/symmetry_conformance/`, six JSON files,
+  spglib 2.7.0).  Every value of decision 6 is reproduced; the files add
+  the operations of the K2 cases (so a copy can test its group algebra
+  without spglib), the k-subgroup census of index 2-4, the Bain span in
+  the primitive cell (48 / 16 / 48, both legs index 3), the K3 classes
+  per radius and the tamanoya t1 descriptors.  The tests check the files
+  against the numbers of decision 6 typed in by hand, and that
+  `python -m akitsushima.symmetry.fixtures` regenerates them byte for
+  byte.
+- **a2 (decision 2).**  Orbit count (S per radial function; S (S + 1) / 2
+  species pairs per independent angular function, Burnside on the swap
+  of the two neighbours; the angular functions of one (eta, G4-or-G5)
+  group counted as the exact rank of (1 + lambda x)^zeta over the
+  monomials x^n) against the declared width and the numerical rank on
+  30 random cells of 12 atoms (columns normalised; the singular values
+  drop from >= 3e-6 to <= 1e-16 at the cut):
+
+  | grid | declared | orbit count | rank | ablation (no swap) |
+  |---|---|---|---|---|
+  | Si SW template (9 G2, G5 zeta 1, 2, 4) | 21 | 19 | 19 | 19 |
+  | GeSn template (8 G2, same G5) | 52 | 46 | 46 per species | 56 |
+  | test grid (Al, N; G5 zeta 1, 2) | 16 | 13 | 13 | 16 |
+  | Al, Ga, N; G4 and G5 with zeta 1.5 | 96 | 84 | 84 | 120 |
+
+  The orbit count equals the rank in every case; the declared width does
+  not.  **Finding:** zeta {1, 2, 4} x lambda +-1 spans only the
+  polynomials of degree <= 4 in cos theta, so each (eta, species pair)
+  block of the templates' G5 has one exact linear dependency (6 of the
+  GeSn template's 52 columns per atom).  The moment kernel of ADR-0038
+  already computes exactly the 5 independent contractions D_0..D_4; it
+  is the grid that declares 6.  Whitening keeps the dependent
+  directions with eps (ADR-0013), so fits are unaffected; changing the
+  template grid would change every model file and is left to the user.
+  Moment tensors: the stored components of rank n are the orbits of
+  {x, y, z}^n under S_n, (n + 1)(n + 2) / 2, and each weight is its
+  orbit size (checked to rank 8; ablation 3^n).  Quadratic model: the
+  k (k + 1) / 2 squared projections have that rank (k = 7: 28; ablation
+  49).  The ELM's random units are excluded (stop condition).
+
 ## Consequences
 
 - akitsushima becomes the package whose symmetry code other packages
