@@ -160,7 +160,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add("piezo",  "Relaxed-ion piezoelectric tensors e, d and coupling k")
     _add("nemd",   "Non-equilibrium MD with Langevin heat baths (kappa, Kapitza)")
     _add("bte",    "Lattice thermal conductivity from third-order force constants (RTA)")
-    _add("mlip",   "Fit a machine-learning potential (ELM/QELM/NN/linear)")
+    p_mlip = _add("mlip", "Fit a machine-learning potential (ELM/QELM/NN/linear)")
+    p_mlip.add_argument("--no-check-laws", action="store_true",
+                        help="skip the law check of the fitted model (mlip.check_laws: "
+                             "false; ADR-0077 a3)")
     _add("dataset", "Training set (fit / mlip layout) from VASP vasprun.xml / OUTCAR")
     _add("anneal", "Global structure search: MD-quench annealing or basin hopping")
     _add("build",  "Build a structure: bulk / supercell / alloy / vacancy / slab (ADR-0035)")
@@ -209,6 +212,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "refinement (same as use_de: true)")
     p_fit.add_argument("--no-forces",    action="store_true")
     p_fit.add_argument("--no-stress",    action="store_true")
+    p_fit.add_argument("--no-check-laws", action="store_true",
+                        help="skip the law check of the fitted potential "
+                             "(check_laws: false; ADR-0077 a3)")
     p_fit.add_argument("--quiet", "-q",  action="store_true")
 
     return root

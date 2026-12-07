@@ -37,6 +37,9 @@ class AtomicELMEnsemble:
     goes to the members (n_hidden, reg, reg_search, activation, ...).
     """
 
+    # declared laws (ADR-0077 a3; akitsushima.symmetry.laws.declare)
+    law_traits = {"curved": True}
+
     atom_centred = True
     row_independent = False
 

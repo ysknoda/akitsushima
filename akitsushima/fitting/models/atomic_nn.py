@@ -68,6 +68,9 @@ class AtomicNNModel:
     pca_eps, pca_drop, min_feature_std.
     """
 
+    # declared laws (ADR-0077 a3; akitsushima.symmetry.laws.declare)
+    law_traits = {"curved": True, "float32": True}
+
     atom_centred = True
     row_independent = False
 

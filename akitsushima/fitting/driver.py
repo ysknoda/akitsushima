@@ -1227,7 +1227,8 @@ def save_fit_result_generic(result: dict,
                               diag      : dict,
                               extra_meta: Optional[dict] = None,
                               r_cut     : Optional[float] = None,
-                              species   : Optional[list]  = None) -> None:
+                              species   : Optional[list]  = None,
+                              laws      : Optional[dict]  = None) -> None:
     """
     Save fitted parameters for any potential type to JSON.
 
@@ -1263,6 +1264,9 @@ def save_fit_result_generic(result: dict,
     into the JSON so :func:`~akitsushima.fitting.io_utils.load_potential`
     can read them back instead of silently falling back to a default
     that might not match what was actually fit.
+
+    ``laws`` : the declared and checked laws of the fitted potential
+    (``symmetry.laws.laws_report``, ADR-0077 a3), stored under ``laws``.
     """
     if not _is_root():
         return
@@ -1270,6 +1274,8 @@ def save_fit_result_generic(result: dict,
     extra = {"diagnostics": diag}
     if extra_meta:
         extra.update(extra_meta)
+    if laws is not None:
+        extra["laws"] = laws
     # r_cut and species go into the file: without them load_potential
     # fell back to r_cut = 10 A, and `potential_json:` silently built a
     # different potential from the one fitted (ADR-0003, "fit output

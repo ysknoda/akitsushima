@@ -218,6 +218,9 @@ class AtomicELMModel:
     arguments go to the species units (e.g. rff_gamma, w_init_scale).
     """
 
+    # declared laws (ADR-0077 a3; akitsushima.symmetry.laws.declare)
+    law_traits = {"curved": True}
+
     atom_centred = True
     row_independent = False
     _unit_cls = ELMModel
