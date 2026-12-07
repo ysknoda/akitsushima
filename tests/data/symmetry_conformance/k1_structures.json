@@ -1,0 +1,1080 @@
+{
+ "schema": "akitsushima-symmetry-conformance/1",
+ "source": "akitsushima ADR-0077 decision 6",
+ "category": "K1",
+ "description": "Ten reference structures as G-sets: space group, Wyckoff orbits, site symmetries, orbit sizes, identity keys and the symmetry descriptors of tamanoya t1.  orbit_entropy = -sum p ln p / ln N with p = n_o / N over the primitive cell, 0 for N = 1.",
+ "spglib_version": "2.7.0",
+ "generated_by": "python -m akitsushima.symmetry.fixtures",
+ "conventions": "Lattice vectors are rows [A]; positions are fractional; an operation (R, t) acts on fractional column vectors as f' = R f + t, t modulo 1.  Orbit sizes are per cell as given; n_o is per primitive cell; |G_x| is the order of the site's point group.",
+ "laws": [
+  "sum of orbit sizes = number of atoms (cell and primitive cell)",
+  "size_cell x site_symmetry_order = n_ops_in_cell",
+  "size_primitive x site_symmetry_order = point_group_order"
+ ],
+ "symprec": 0.001,
+ "structures": [
+  {
+   "name": "SC",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "frac_positions": [
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "numbers": [
+     1
+    ]
+   },
+   "number": 221,
+   "international": "Pm-3m",
+   "pointgroup": "m-3m",
+   "point_group_order": 48,
+   "n_ops_in_cell": 48,
+   "n_atoms_cell": 1,
+   "n_atoms_primitive": 1,
+   "orbits": [
+    {
+     "atoms": [
+      0
+     ],
+     "species": 1,
+     "wyckoff": "a",
+     "site_symmetry": "m-3m",
+     "site_symmetry_order": 48,
+     "size_cell": 1,
+     "size_primitive": 1
+    }
+   ],
+   "wyckoff_key": [
+    221,
+    [
+     [
+      1,
+      "a"
+     ]
+    ]
+   ],
+   "identity_key": [
+    221,
+    [
+     [
+      1,
+      1,
+      48
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 1,
+    "n_o": [
+     1
+    ],
+    "site_symmetry_order_min": 48,
+    "site_symmetry_order_mean": 48.0,
+    "orbit_entropy": 0.0
+   }
+  },
+  {
+   "name": "FCC",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "frac_positions": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0.5,
+      0.5
+     ],
+     [
+      0.5,
+      0,
+      0.5
+     ],
+     [
+      0.5,
+      0.5,
+      0
+     ]
+    ],
+    "numbers": [
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   "number": 225,
+   "international": "Fm-3m",
+   "pointgroup": "m-3m",
+   "point_group_order": 48,
+   "n_ops_in_cell": 192,
+   "n_atoms_cell": 4,
+   "n_atoms_primitive": 1,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "species": 1,
+     "wyckoff": "a",
+     "site_symmetry": "m-3m",
+     "site_symmetry_order": 48,
+     "size_cell": 4,
+     "size_primitive": 1
+    }
+   ],
+   "wyckoff_key": [
+    225,
+    [
+     [
+      1,
+      "a"
+     ]
+    ]
+   ],
+   "identity_key": [
+    225,
+    [
+     [
+      1,
+      1,
+      48
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 1,
+    "n_o": [
+     1
+    ],
+    "site_symmetry_order_min": 48,
+    "site_symmetry_order_mean": 48.0,
+    "orbit_entropy": 0.0
+   }
+  },
+  {
+   "name": "BCC",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "frac_positions": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0.5,
+      0.5,
+      0.5
+     ]
+    ],
+    "numbers": [
+     1,
+     1
+    ]
+   },
+   "number": 229,
+   "international": "Im-3m",
+   "pointgroup": "m-3m",
+   "point_group_order": 48,
+   "n_ops_in_cell": 96,
+   "n_atoms_cell": 2,
+   "n_atoms_primitive": 1,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1
+     ],
+     "species": 1,
+     "wyckoff": "a",
+     "site_symmetry": "m-3m",
+     "site_symmetry_order": 48,
+     "size_cell": 2,
+     "size_primitive": 1
+    }
+   ],
+   "wyckoff_key": [
+    229,
+    [
+     [
+      1,
+      "a"
+     ]
+    ]
+   ],
+   "identity_key": [
+    229,
+    [
+     [
+      1,
+      1,
+      48
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 1,
+    "n_o": [
+     1
+    ],
+    "site_symmetry_order_min": 48,
+    "site_symmetry_order_mean": 48.0,
+    "orbit_entropy": 0.0
+   }
+  },
+  {
+   "name": "HCP",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      -0.5,
+      0.8660254038,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.633
+     ]
+    ],
+    "frac_positions": [
+     [
+      0.3333333333,
+      0.6666666667,
+      0.25
+     ],
+     [
+      0.6666666667,
+      0.3333333333,
+      0.75
+     ]
+    ],
+    "numbers": [
+     1,
+     1
+    ]
+   },
+   "number": 194,
+   "international": "P6_3/mmc",
+   "pointgroup": "6/mmm",
+   "point_group_order": 24,
+   "n_ops_in_cell": 24,
+   "n_atoms_cell": 2,
+   "n_atoms_primitive": 2,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1
+     ],
+     "species": 1,
+     "wyckoff": "c",
+     "site_symmetry": "-6m2",
+     "site_symmetry_order": 12,
+     "size_cell": 2,
+     "size_primitive": 2
+    }
+   ],
+   "wyckoff_key": [
+    194,
+    [
+     [
+      1,
+      "c"
+     ]
+    ]
+   ],
+   "identity_key": [
+    194,
+    [
+     [
+      1,
+      2,
+      12
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 1,
+    "n_o": [
+     2
+    ],
+    "site_symmetry_order_min": 12,
+    "site_symmetry_order_mean": 12.0,
+    "orbit_entropy": 0.0
+   }
+  },
+  {
+   "name": "Diamond",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "frac_positions": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0.5,
+      0.5
+     ],
+     [
+      0.5,
+      0,
+      0.5
+     ],
+     [
+      0.5,
+      0.5,
+      0
+     ],
+     [
+      0.25,
+      0.25,
+      0.25
+     ],
+     [
+      0.25,
+      0.75,
+      0.75
+     ],
+     [
+      0.75,
+      0.25,
+      0.75
+     ],
+     [
+      0.75,
+      0.75,
+      0.25
+     ]
+    ],
+    "numbers": [
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6
+    ]
+   },
+   "number": 227,
+   "international": "Fd-3m",
+   "pointgroup": "m-3m",
+   "point_group_order": 48,
+   "n_ops_in_cell": 192,
+   "n_atoms_cell": 8,
+   "n_atoms_primitive": 2,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+     ],
+     "species": 6,
+     "wyckoff": "a",
+     "site_symmetry": "-43m",
+     "site_symmetry_order": 24,
+     "size_cell": 8,
+     "size_primitive": 2
+    }
+   ],
+   "wyckoff_key": [
+    227,
+    [
+     [
+      6,
+      "a"
+     ]
+    ]
+   ],
+   "identity_key": [
+    227,
+    [
+     [
+      6,
+      2,
+      24
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 1,
+    "n_o": [
+     2
+    ],
+    "site_symmetry_order_min": 24,
+    "site_symmetry_order_mean": 24.0,
+    "orbit_entropy": 0.0
+   }
+  },
+  {
+   "name": "ZincBlende",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "frac_positions": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0.5,
+      0.5
+     ],
+     [
+      0.5,
+      0,
+      0.5
+     ],
+     [
+      0.5,
+      0.5,
+      0
+     ],
+     [
+      0.25,
+      0.25,
+      0.25
+     ],
+     [
+      0.25,
+      0.75,
+      0.75
+     ],
+     [
+      0.75,
+      0.25,
+      0.75
+     ],
+     [
+      0.75,
+      0.75,
+      0.25
+     ]
+    ],
+    "numbers": [
+     30,
+     30,
+     30,
+     30,
+     16,
+     16,
+     16,
+     16
+    ]
+   },
+   "number": 216,
+   "international": "F-43m",
+   "pointgroup": "-43m",
+   "point_group_order": 24,
+   "n_ops_in_cell": 96,
+   "n_atoms_cell": 8,
+   "n_atoms_primitive": 2,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "species": 30,
+     "wyckoff": "a",
+     "site_symmetry": "-43m",
+     "site_symmetry_order": 24,
+     "size_cell": 4,
+     "size_primitive": 1
+    },
+    {
+     "atoms": [
+      4,
+      5,
+      6,
+      7
+     ],
+     "species": 16,
+     "wyckoff": "c",
+     "site_symmetry": "-43m",
+     "site_symmetry_order": 24,
+     "size_cell": 4,
+     "size_primitive": 1
+    }
+   ],
+   "wyckoff_key": [
+    216,
+    [
+     [
+      16,
+      "c"
+     ],
+     [
+      30,
+      "a"
+     ]
+    ]
+   ],
+   "identity_key": [
+    216,
+    [
+     [
+      16,
+      1,
+      24
+     ],
+     [
+      30,
+      1,
+      24
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 2,
+    "n_o": [
+     1,
+     1
+    ],
+    "site_symmetry_order_min": 24,
+    "site_symmetry_order_mean": 24.0,
+    "orbit_entropy": 1.0
+   }
+  },
+  {
+   "name": "Wurtzite",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      -0.5,
+      0.8660254038,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.633
+     ]
+    ],
+    "frac_positions": [
+     [
+      0.3333333333,
+      0.6666666667,
+      0
+     ],
+     [
+      0.6666666667,
+      0.3333333333,
+      0.5
+     ],
+     [
+      0.3333333333,
+      0.6666666667,
+      0.375
+     ],
+     [
+      0.6666666667,
+      0.3333333333,
+      0.875
+     ]
+    ],
+    "numbers": [
+     30,
+     30,
+     8,
+     8
+    ]
+   },
+   "number": 186,
+   "international": "P6_3mc",
+   "pointgroup": "6mm",
+   "point_group_order": 12,
+   "n_ops_in_cell": 12,
+   "n_atoms_cell": 4,
+   "n_atoms_primitive": 4,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1
+     ],
+     "species": 30,
+     "wyckoff": "b",
+     "site_symmetry": "3m.",
+     "site_symmetry_order": 6,
+     "size_cell": 2,
+     "size_primitive": 2
+    },
+    {
+     "atoms": [
+      2,
+      3
+     ],
+     "species": 8,
+     "wyckoff": "b",
+     "site_symmetry": "3m.",
+     "site_symmetry_order": 6,
+     "size_cell": 2,
+     "size_primitive": 2
+    }
+   ],
+   "wyckoff_key": [
+    186,
+    [
+     [
+      8,
+      "b"
+     ],
+     [
+      30,
+      "b"
+     ]
+    ]
+   ],
+   "identity_key": [
+    186,
+    [
+     [
+      8,
+      2,
+      6
+     ],
+     [
+      30,
+      2,
+      6
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 2,
+    "n_o": [
+     2,
+     2
+    ],
+    "site_symmetry_order_min": 6,
+    "site_symmetry_order_mean": 6.0,
+    "orbit_entropy": 0.5
+   }
+  },
+  {
+   "name": "Graphite",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      -0.5,
+      0.8660254038,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      2.7
+     ]
+    ],
+    "frac_positions": [
+     [
+      0,
+      0,
+      0.25
+     ],
+     [
+      0,
+      0,
+      0.75
+     ],
+     [
+      0.3333333333,
+      0.6666666667,
+      0.25
+     ],
+     [
+      0.6666666667,
+      0.3333333333,
+      0.75
+     ]
+    ],
+    "numbers": [
+     6,
+     6,
+     6,
+     6
+    ]
+   },
+   "number": 194,
+   "international": "P6_3/mmc",
+   "pointgroup": "6/mmm",
+   "point_group_order": 24,
+   "n_ops_in_cell": 24,
+   "n_atoms_cell": 4,
+   "n_atoms_primitive": 4,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1
+     ],
+     "species": 6,
+     "wyckoff": "b",
+     "site_symmetry": "-6m2",
+     "site_symmetry_order": 12,
+     "size_cell": 2,
+     "size_primitive": 2
+    },
+    {
+     "atoms": [
+      2,
+      3
+     ],
+     "species": 6,
+     "wyckoff": "c",
+     "site_symmetry": "-6m2",
+     "site_symmetry_order": 12,
+     "size_cell": 2,
+     "size_primitive": 2
+    }
+   ],
+   "wyckoff_key": [
+    194,
+    [
+     [
+      6,
+      "b"
+     ],
+     [
+      6,
+      "c"
+     ]
+    ]
+   ],
+   "identity_key": [
+    194,
+    [
+     [
+      6,
+      2,
+      12
+     ],
+     [
+      6,
+      2,
+      12
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 2,
+    "n_o": [
+     2,
+     2
+    ],
+    "site_symmetry_order_min": 12,
+    "site_symmetry_order_mean": 12.0,
+    "orbit_entropy": 0.5
+   }
+  },
+  {
+   "name": "Lonsdaleite",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      -0.5,
+      0.8660254038,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.633
+     ]
+    ],
+    "frac_positions": [
+     [
+      0.3333333333,
+      0.6666666667,
+      0.0625
+     ],
+     [
+      0.6666666667,
+      0.3333333333,
+      0.5625
+     ],
+     [
+      0.3333333333,
+      0.6666666667,
+      0.4375
+     ],
+     [
+      0.6666666667,
+      0.3333333333,
+      0.9375
+     ]
+    ],
+    "numbers": [
+     6,
+     6,
+     6,
+     6
+    ]
+   },
+   "number": 194,
+   "international": "P6_3/mmc",
+   "pointgroup": "6/mmm",
+   "point_group_order": 24,
+   "n_ops_in_cell": 24,
+   "n_atoms_cell": 4,
+   "n_atoms_primitive": 4,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "species": 6,
+     "wyckoff": "f",
+     "site_symmetry": "3m.",
+     "site_symmetry_order": 6,
+     "size_cell": 4,
+     "size_primitive": 4
+    }
+   ],
+   "wyckoff_key": [
+    194,
+    [
+     [
+      6,
+      "f"
+     ]
+    ]
+   ],
+   "identity_key": [
+    194,
+    [
+     [
+      6,
+      4,
+      6
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 1,
+    "n_o": [
+     4
+    ],
+    "site_symmetry_order_min": 6,
+    "site_symmetry_order_mean": 6.0,
+    "orbit_entropy": 0.0
+   }
+  },
+  {
+   "name": "Graphene_AA",
+   "structure": {
+    "lattice": [
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      -0.5,
+      0.8660254038,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.35
+     ]
+    ],
+    "frac_positions": [
+     [
+      0.3333333333,
+      0.6666666667,
+      0
+     ],
+     [
+      0.6666666667,
+      0.3333333333,
+      0
+     ]
+    ],
+    "numbers": [
+     6,
+     6
+    ]
+   },
+   "number": 191,
+   "international": "P6/mmm",
+   "pointgroup": "6/mmm",
+   "point_group_order": 24,
+   "n_ops_in_cell": 24,
+   "n_atoms_cell": 2,
+   "n_atoms_primitive": 2,
+   "orbits": [
+    {
+     "atoms": [
+      0,
+      1
+     ],
+     "species": 6,
+     "wyckoff": "c",
+     "site_symmetry": "-6m2",
+     "site_symmetry_order": 12,
+     "size_cell": 2,
+     "size_primitive": 2
+    }
+   ],
+   "wyckoff_key": [
+    191,
+    [
+     [
+      6,
+      "c"
+     ]
+    ]
+   ],
+   "identity_key": [
+    191,
+    [
+     [
+      6,
+      2,
+      12
+     ]
+    ]
+   ],
+   "descriptors": {
+    "n_orbits": 1,
+    "n_o": [
+     2
+    ],
+    "site_symmetry_order_min": 12,
+    "site_symmetry_order_mean": 12.0,
+    "orbit_entropy": 0.0
+   }
+  }
+ ]
+}

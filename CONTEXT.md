@@ -440,6 +440,17 @@ Equivalence within a tolerance is not transitive, so membership is
 always decided against the representative.
 _Avoid_: local symmetry group (exact only on an ideal structure)
 
+**Identity key** (K1):
+The space-group number with, per Wyckoff orbit, the species, the orbit
+size per primitive cell and the site-symmetry order.  Unchanged by a
+change of setting or origin; equal keys are necessary, not sufficient,
+for one crystal.
+_Avoid_: Wyckoff key (the letters, which an origin shift can exchange)
+
+**Wyckoff splitting** (K2):
+How one Wyckoff orbit of a group falls into orbits of a subgroup; the
+sizes sum to the parent orbit's and their number is |H\G/G_x|.
+
 **Conformance fixture**:
 A structure with its symmetry results computed once here and copied
 into every package that ports the symmetry core, so that each copy is
