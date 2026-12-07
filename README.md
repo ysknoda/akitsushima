@@ -317,6 +317,14 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a28 (ADR-0077 a1): a law suite (invariances, finite differences,
+> cutoff continuity, additivity, detailed balance) over every force field
+> and the GCMC / CFCMC moves.  Fixes: Ewald on non-orthogonal cells
+> (missing k-vectors), ESM on a cell rotated about z, EAM energy with no
+> pair inside the cutoff (sum F(0)), GCMC energy-biased deletion and
+> cavity bias (detailed balance; cavity bias is now a Rosenbluth
+> insertion with a Rosenbluth-weighted deletion).
+>
 > 0.4.0a27 (ADR-0077 a2): the ACSF templates use G5 zeta {1, 3, 5}
 > instead of {1, 2, 4} (whose 6 columns per eta held one exact linear
 > dependency); GeSn test F quadratic 0.046 -> 0.043 eV/A.  `mlip` notes

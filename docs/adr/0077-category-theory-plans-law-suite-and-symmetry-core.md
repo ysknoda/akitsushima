@@ -372,6 +372,68 @@ the user adopted {1, 3, 5} anyway (2026-12-07).  Scripts (untracked):
 `g5_arms.py` (fits) and `g5_time.py` (clean timing; the first timing
 ran alongside a test run and was discarded); 0.4.0a27.
 
+## Decision 1 implemented: the law suite (2026-12-07)
+
+Grilling Q1-Q5 (2026-12-07), all as recommended:
+
+- **Q1** Scope: every force field the solvers accept, not only the nine
+  of `fitting/registry.py` -- also the Zhou EAM, Buckingham + Ewald /
+  PPPM / ESM, the ZBL pair baseline and the MLIPs (atom-centred ELM,
+  QELM, linear, quadratic, ensemble, NN; tabular ELM and linear).
+- **Q2** Detailed balance for the GCMC and CFCMC exchange moves only.
+  Anneal is not a sampler: `md_quench` has no Metropolis test and
+  `basin_hopping` adapts its step to `target_acceptance`, which no
+  detailed-balance chain does.
+- **Q3** Tests only (`tests/test_laws.py`, `tests/test_laws_mc.py`);
+  the parts decision 3 (a3) needs move into the package with a3.
+- **Q4** A violation with a small fix is fixed here with its regression
+  test; a larger one is recorded and marked xfail (strict).
+- **Q5** Implemented right after the grilling.
+
+Laws (`test_laws.py`, 22 force fields x 10 laws): translation,
+rotation (F R^T, R S R^T), permutation, re-wrapping by lattice vectors,
+a det +1 change of basis (the cells host the cutoff also sheared),
+identity / inverse / composition as consecutive calls on one object,
+forces and stress against fourth-order differences, continuity at the
+cutoff (a jump that does not shrink with the gap), additivity of
+fragments beyond the cutoff.  Not applicable (10 cases, each with its
+reason): cutoff and additivity for Ewald / PPPM / ESM (checked against
+the rock-salt Madelung energy, M = 1.747565, instead), additivity for
+the tabular models (E = N f(mean descriptor)), the basis change and the
+stress for ESM (z fixed by the electrodes).  Approximate laws, with
+their own tolerances: PPPM and ESM (mesh; PPPM forces are mesh forces,
+4e-5 eV/A from the derivative of the mesh energy), the NN (torch
+float32: E(A + B) - E(A) - E(B) = 9.5e-7 eV, one float32 ulp of 46 eV).
+
+Detailed balance (`test_laws_mc.py`): the random stream is replaced by
+a stub that fixes each proposal, and the code's ln acc is read from its
+Metropolis test; for each pair of reverse moves ln acc(x->y) -
+ln acc(y->x) must equal ln [pi(y) q(y->x) / (pi(x) q(x->y))] (Frenkel &
+Smit eq. 5.6.8; ADR-0009 for CFCMC) to 1e-9.  Cavity bias is checked by
+the exact forward and reverse fluxes over all multisets of 10 (9
+reverse) probes on 3 sites, alone and with the energy-biased deletion.
+LJ Ar check of the fixed cavity bias (15 A box, 120 K, mu -0.09 eV, 150
+cycles x 4 seeds): <N> 25.91 +- 0.99 uniform, 26.03 +- 0.19 cavity.
+
+Violations found (none by the existing tests -- the ablation):
+
+| # | law | force field / move | found | status |
+|---|---|---|---|---|
+| 1 | basis change | Ewald (also under Buckingham, MLIP Delta) | reciprocal shells counted as k_cut / \|b_i\|, short of k_cut \|a_i\| / 2 pi on non-orthogonal axes; sheared NaCl (64 ions) 8.7e-5 eV | fixed (`_auto_k_shells`) |
+| 2 | rotation | ESM | a cell turned about z (still rectangular, accepted) computed as if a were along x: 1 deg 0.028 eV, 30 deg -0.61 eV (4 ions) | fixed (computed in the frame of a) |
+| 3 | cutoff | EAM | with no pair inside r_cut the energy was 0, not sum F(0); Zhou 2004 Al F(0) = -1.7e-5 eV, so E jumped 3.4e-5 eV as a dimer separated | fixed |
+| 4 | detailed balance | GCMC energy-biased deletion | deletion carried +ln w_k instead of -ln(n w_k), insertion carried nothing (it needs +ln(n w_new) of the reverse deletion) | fixed |
+| 5 | detailed balance | GCMC cavity-biased insertion | lowest-energy probe taken but corrected as a w / Z draw, no reverse Rosenbluth weight: forward flux 27 % too high (3.18e-4 vs 2.50e-4) | fixed on request: Rosenbluth insertion (probe drawn with w / W, correction in logs) and deletion with + ln(n w_old / W_old) over n - 1 fresh probes |
+
+Finding 1 on hexagonal cells (estimate, not measured): the shells reach
+k_cut sin 60 deg, so the reciprocal residue was about accuracy^0.75 (1e-6
+relative at the default 1e-8) for wurtzite cells.
+
+Metric and stop: 224 law cases pass, 10 not applicable; the two files
+take about 60 s (the cavity fluxes 40 s), under 4 % of the full suite
+-- under the 10 %
+that would move them behind a marker.  0.4.0a28.
+
 ## Consequences
 
 - akitsushima becomes the package whose symmetry code other packages
