@@ -794,6 +794,10 @@ mlip:
   seed:       42
   verbose:    true
   test_csv:   null           # same kind of file as training_csv
+  check_laws: true           # declared laws + their check on the smallest
+                             # training structure, in mlip_summary.json
+                             # (ADR-0077 a3; exit status 2 if an exact law
+                             # fails; CLI --no-check-laws)
   # ELM / QELM options (ADR-0013; also for form: atom_centred).  Default:
   # PCA whitening of the descriptor; the other options are off:
   # w_init_scale_search: [0.5, 1, 2, 4, 8]  # factors on the Glorot scale of

@@ -434,6 +434,71 @@ take about 60 s (the cavity fluxes 40 s), under 4 % of the full suite
 -- under the 10 %
 that would move them behind a marker.  0.4.0a28.
 
+## Decision 3 implemented: declared laws per fit (2026-12-07)
+
+Grilling Q1-Q12 (2026-12-07), all as recommended:
+
+- **Q1** Reports: `fit` (`fitted_potential.json`) and `mlip`
+  (`mlip_summary.json`), each under a `laws` key and as a printed
+  table.  Not `active`: its rounds train through the same model code,
+  and a block per round would only repeat itself in the ledger.
+- **Q2** Declarations come from metadata: a static `law_traits` per
+  model class (`curved`: an MLIP, shorter difference steps; `float32`:
+  the torch models; `extensive: False`: the tabular models), overridden
+  by the run's Coulomb method (Ewald exact; PPPM and ESM approximate, a
+  mesh) and an ELM's `use_float32`.  Not by measurement: a declaration
+  read off the result could never be violated.
+- **Q3** The fitted force field is checked at the end of the fit, on by
+  default, off with `check_laws: false` / `--no-check-laws` (Q11).
+- **Q4** The laws live in `akitsushima/symmetry/laws.py` (K4 of
+  decision 5), numpy only: importing it needs no spglib (checked with
+  `spglib` blocked in `sys.modules`).
+- **Q5** A Delta model names its baseline (term types, r_inner /
+  r_outer, fixed charges, sigma_q and the run's Coulomb method) and its
+  learned part (descriptor, r_cut, species, width), from
+  `physics_config` and `descriptor_config`.  No split by distance: the
+  baseline and the learned part overlap, so "who owns r" has no answer.
+- **Q6** A law declared exact that fails: WARNING, the model is saved,
+  `violated_exact` lists it and the command exits with status 2.  An
+  approximate law outside its tolerance is listed in
+  `violated_approximate` with a WARNING only.
+- **Q7** Each declaration carries its tolerance: exact laws the
+  double-precision values of the a1 suite, approximate ones their own
+  (mesh; float32 2e-6 eV per atom, the a1 measurement being 9.5e-7 eV
+  on 46 eV).
+- **Q8** The check runs on the training structure with the fewest atoms,
+  repeated until it and its sheared copy (`SHEAR`) host the largest
+  cutoff (`host_cell`: the sheared width along a2 grows only when a1
+  and a2 are both repeated); forces by differences on 3 atoms chosen
+  by a fixed seed, stress on all nine strain components; additivity on
+  two 5-atom fragments cut from it; cutoff continuity for every species
+  pair at every cutoff (descriptor r_cut and baseline r_outer).
+- **Q9** Detailed balance is a law of the samplers, not of a force
+  field: it stays in `tests/test_laws_mc.py`.
+- **Q10** `tests/test_laws.py` calls `symmetry.laws`; its 212 law cases
+  give the same results as before, plus 22 cases pinning what each
+  force field declares (not applicable / approximate).
+- **Q12** Implemented right after the grilling; 0.4.0a29.
+
+Measured (`tests/test_laws_report.py`, -s):
+
+| fit | atoms checked | time | result |
+|---|---|---|---|
+| `fit` LJ (fcc Al, 4 atoms, r_cut 10 A) | 980 | 6.9 s | all 10 exact, pass |
+| `mlip` atom-centred QELM + ZBL (SW Si, 8 atoms, r_cut 3.771 A) | 144 | 0.2 s | all 10 exact, pass |
+
+The first `host_cell` grew one axis at a time and repeated a2 for ever
+on a cubic cell (the sheared width did not grow); a fit test that opts
+out of the minimum-image guard (`small_cell_ok`) then showed exact laws
+"violated" by 1e7 of their tolerance.  Fixed before release; the
+guard itself refuses such cells in production runs.
+
+Metric: laws declared exact and found violated -- 0 over the 22 force
+fields of the a1 suite and the two fits above.  The declarations are
+generated, so decision 3's stop criterion (hand-written per fit) did
+not apply.  `fit` YAML templates do not list `check_laws` (it defaults
+to true); the `mlip` template does.
+
 ## Consequences
 
 - akitsushima becomes the package whose symmetry code other packages

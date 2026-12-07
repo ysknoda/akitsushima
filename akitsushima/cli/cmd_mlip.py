@@ -694,7 +694,17 @@ def cmd_mlip(args) -> int:
         f"  Usable as a force field   : {'yes' if engine else 'no'}"
         + ("  (potential: {type: MLIP, model: " + model_path + "})" if engine else "")
     )
+    laws = None
+    if engine and ml_cfg.get("check_laws", True) and not getattr(args, "no_check_laws", False):
+        if atomic:
+            law_structs = raw_structs
+        else:
+            law_structs, _ = _structures_and_descriptor(
+                desc, training_csv, poscar_dir, desc.species, False)
+        laws = _check_model_laws(model, law_structs)
     summary = {"model": model_path, "engine": engine, "form": form, **extra_summary}
+    if laws is not None:
+        summary["laws"] = laws
     for name, sc in (
         ("train", getattr(model, "_train_sc", None)),
         ("val", getattr(model, "_val_sc", None)),
@@ -712,4 +722,33 @@ def cmd_mlip(args) -> int:
 
     _print_output_files(output_dir)
     _print_timing_summary(sections, sum(t for _, t in sections))
+    if laws is not None and laws["violated_exact"]:
+        return 2
     return 0
+
+
+def _check_model_laws(model, structures):
+    """Declared laws of the trained model as a force field, the Delta
+    split, and their check on the smallest training structure (ADR-0077
+    a3); prints the table and returns the ``laws`` block of
+    mlip_summary.json."""
+    from ..fitting.mlip_engine import MLIPForceField
+    from ..symmetry.laws import format_report, laws_report
+    from .cmd_fit import _warn_laws
+
+    ff = MLIPForceField(model)
+    lawset = ff.declared_laws()
+    report = laws_report(ff, structures, lawset)
+    print("\n[Declared laws]  (ADR-0077 a3)")
+    for line in format_report(report):
+        print(line)
+    delta = report.get("delta")
+    if delta:
+        b, ln = delta["baseline"], delta["learned"]
+        terms = ", ".join(t["type"] for t in b["terms"]) or "none"
+        print(f"  Delta: baseline [{terms}]"
+              + (f" r_outer={b['r_outer']} A" if "r_outer" in b else "")
+              + (f" + fixed-charge Coulomb ({b['coulomb']['method']})" if "coulomb" in b else "")
+              + f"; learned {ln['descriptor'].upper()} r_cut={ln['r_cut']} A")
+    _warn_laws(report)
+    return report

@@ -185,6 +185,9 @@ class ELMModel:
     verbose        : print progress and diagnostics.
     """
 
+    # declared laws (ADR-0077 a3; akitsushima.symmetry.laws.declare)
+    law_traits = {"curved": True, "extensive": False}
+
     # Category -> weight mapping
     _CAT_WEIGHT_KEY = {'E': 'w_energy', 'F': 'w_forces', 'S': 'w_stress'}
 

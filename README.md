@@ -317,6 +317,15 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a29 (ADR-0077 a3): `fit` and `mlip` declare, per fitted force
+> field, which laws hold exactly, approximately (with tolerance and
+> reason) or not at all, check them on the smallest training structure
+> and write both under `laws` in fitted_potential.json /
+> mlip_summary.json; a Delta model also names its baseline and learned
+> part.  A law declared exact that fails gives exit status 2 (the model
+> is saved).  Off with `check_laws: false` or `--no-check-laws`.  The
+> law suite moved into `akitsushima.symmetry.laws` (numpy only).
+>
 > 0.4.0a28 (ADR-0077 a1): a law suite (invariances, finite differences,
 > cutoff continuity, additivity, detailed balance) over every force field
 > and the GCMC / CFCMC moves.  Fixes: Ewald on non-orthogonal cells
@@ -1592,6 +1601,7 @@ akitsushima/
 ├── engine/              # energy / force / stress: pair, many-body, and Coulomb potentials
 ├── fitting/             # parameter sets, loss function, fitting driver, ML models
 ├── solvers/             # geometry optimisation, MD, GCMC, NEB, TSA, phonons, kappa
+├── symmetry/            # shared symmetry core and law suite (ADR-0077)
 └── cli/                 # argument parsing and one module per sub-command
 tests/
 ```

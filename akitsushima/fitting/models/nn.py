@@ -123,6 +123,9 @@ class NNModel:
     verbose        : print training progress and diagnostics.
     """
 
+    # declared laws (ADR-0077 a3; akitsushima.symmetry.laws.declare)
+    law_traits = {"curved": True, "float32": True, "extensive": False}
+
     def __init__(self,
                  hidden_layers  : list  = None,
                  activation     : str   = 'softplus',

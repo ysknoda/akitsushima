@@ -121,6 +121,9 @@ class LinearModel:
     verbose       : print progress and the score table.
     """
 
+    # declared laws (ADR-0077 a3; akitsushima.symmetry.laws.declare)
+    law_traits = {"curved": True, "extensive": False}
+
     def __init__(
         self,
         method: str = "ridge",

@@ -275,8 +275,55 @@ def _cmd_fit(args: argparse.Namespace) -> int:
         extra_meta = {"n": cfg.get("n", 12.0), "m": cfg.get("m", 6.0)}
     elif potential == "yukawa":
         extra_meta = {"kappa": cfg.get("kappa", 1.0)}
+    laws = None
+    if cfg.get("check_laws", True) and not getattr(args, "no_check_laws", False):
+        laws = _check_fitted_laws(param_set, result, r_cut, cfg.get("ewald_alpha"),
+                                  structures, potential)
     save_fit_result_generic(result, potential, cfg["output_dir"], diag,
                             extra_meta=extra_meta, r_cut=r_cut,
-                            species=all_species)
+                            species=all_species, laws=laws)
 
+    if laws is not None and laws["violated_exact"]:
+        return 2
     return 0
+
+
+def _check_fitted_laws(param_set, result, r_cut, ewald_alpha, structures, potential):
+    """Declared laws of the fitted potential and their check on the
+    smallest training structure (ADR-0077 a3); prints the table and
+    returns the ``laws`` block of fitted_potential.json."""
+    from ..engine.potential_engine import compute_all_general
+    from ..symmetry.laws import declare, format_report, laws_report
+
+    engine = param_set.build_engine(result["params"])
+    if engine is None:
+        return None
+    charges = result["params"].get("charges")
+    coulomb = "ewald" if charges and any(float(q) != 0.0 for q in charges.values()) else None
+
+    def fn(lat, pos, types):
+        return compute_all_general(lat, pos, types, engine, charges=charges, r_cut=r_cut,
+                                   ewald_alpha=ewald_alpha, coulomb_method="ewald")
+
+    rc = float(getattr(engine, "r_cut", None) or r_cut)
+    lawset = declare(coulomb=coulomb, cutoffs=[rc])
+    lawset.notes["potential"] = potential
+    if coulomb:
+        lawset.notes["coulomb_method"] = "ewald (pppm / esm runs: approximate, mesh)"
+    report = laws_report(fn, structures, lawset)
+    print("\n[Declared laws]  (ADR-0077 a3)")
+    for line in format_report(report):
+        print(line)
+    _warn_laws(report)
+    return report
+
+
+def _warn_laws(report):
+    """WARNING lines for laws outside their declaration."""
+    if report["violated_exact"]:
+        print(f"  WARNING: laws declared exact are violated: "
+              f"{', '.join(report['violated_exact'])} -- a bug in the force field or "
+              f"its declaration (exit status 2; the model is saved)")
+    if report["violated_approximate"]:
+        print(f"  WARNING: approximate laws outside their tolerance: "
+              f"{', '.join(report['violated_approximate'])}")

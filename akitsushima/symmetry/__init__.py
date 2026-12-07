@@ -13,6 +13,10 @@ conformance fixtures in ``tests/data/symmetry_conformance/``.
   descriptor, with a morphism (an isometry) kept only to the class
   representative, because equivalence within a tolerance is not
   transitive.
+- K4 ``laws`` (ADR-0077 decisions 1 and 3): the law suite over a force
+  field (invariances, finite differences, cutoff continuity, additivity)
+  and the laws each fitted force field declares; imported as
+  ``akitsushima.symmetry.laws`` by ``fit`` / ``mlip`` and the tests.
 - K5 ``patterns``: orbits of decorations and neighbour patterns under a
   finite permutation group (Burnside's lemma and explicit orbits).
 - a2 ``basis_counts`` (ADR-0077 decision 2): basis-function counts of
@@ -22,7 +26,7 @@ conformance fixtures in ``tests/data/symmetry_conformance/``.
 Only the functions that read a structure's operations (K1, the
 operation-reading helpers of K2 and the fixture generator) need spglib,
 the optional extra ``pip install akitsushima[symmetry]`` (ADR-0040).
-The group algebra of K2, K3 and K5 are numpy only.
+The group algebra of K2, K3 and K5 and the laws of K4 are numpy only.
 """
 
 from akitsushima.symmetry.gset import (

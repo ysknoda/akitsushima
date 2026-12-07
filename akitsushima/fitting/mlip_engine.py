@@ -219,6 +219,47 @@ class MLIPForceField:
         return SiteTerms(np.asarray(eps, float), centre, J.nbj.astype(np.int64),
                          np.asarray(J.vec, float), dUdv)
 
+    # -- declared laws (ADR-0077 a3) -------------------------------------
+    def declared_laws(self):
+        """The laws this force field declares (``symmetry.laws.LawSet``),
+        from the model class's ``law_traits``, the run's Coulomb method
+        and its cutoffs (descriptor r_cut, baseline r_outer)."""
+        from ..symmetry.laws import declare
+
+        traits = dict(getattr(self.model, "law_traits", {}))
+        if getattr(self.model, "use_float32", False):
+            traits["float32"] = True
+        cutoffs = [self.r_cut]
+        if self.baseline is not None and self.baseline.terms:
+            cutoffs.append(self.baseline.r_max)
+        ls = declare(coulomb=self.coulomb, cutoffs=cutoffs, **traits)
+        ls.notes["model"] = type(self.model).__name__
+        delta = self.delta_split()
+        if delta is not None:
+            ls.notes["delta"] = delta
+        return ls
+
+    def delta_split(self):
+        """Which interaction sits in the fixed baseline and which in the
+        learned part of a Delta model (None without a baseline)."""
+        if self.baseline is None:
+            return None
+        b = self.baseline
+        base = {"terms": [
+            {k: v for k, v in t.items() if k in ("type", "r_inner", "r_outer", "sigma")}
+            for t in b.terms]}
+        if b.terms:
+            base["r_outer"] = b.r_max
+        if b.coulomb is not None:
+            base["coulomb"] = {"charges": b.coulomb["charges"],
+                               "sigma_q": b.coulomb["sigma_q"], "method": self.coulomb}
+        d = self.descriptor
+        learned = {"descriptor": "acsf", "r_cut": self.r_cut, "species": list(d.species)}
+        n = getattr(d, "n_features", None)
+        if n:
+            learned["n_features"] = int(n)
+        return {"baseline": base, "learned": learned}
+
     def uncertainty(self):
         """Spread of the ensemble members at this thread's last call:
         {"sigma_E": eV/atom, "sigma_F_max": eV/A, "sigma_S": GPa}, or
