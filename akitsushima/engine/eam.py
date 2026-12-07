@@ -235,7 +235,16 @@ class EAMPotential:
             r_arr = np.empty(0)
 
         if len(idx_i) == 0:
-            return 0.0, np.zeros((N, 3)), np.zeros((3, 3))
+            # No pair inside r_cut: every atom still carries F(0), which is
+            # not zero for every published embedding (Zhou 2004 Al:
+            # -1.7e-5 eV); without it E jumped as the last pair left the
+            # cutoff (ADR-0077 a1).
+            e0 = 0.0
+            for spk, (F_f, dF_f) in self._F.items():
+                n_sp = int(np.sum(sp_arr == spk))
+                if n_sp:
+                    e0 += n_sp * float(self._eval(F_f, dF_f, np.zeros(1))[0][0])
+            return e0, np.zeros((N, 3)), np.zeros((3, 3))
 
         P = len(idx_i)
         p_start, p_end = _mpi_domain_split(P)

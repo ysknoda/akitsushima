@@ -107,13 +107,21 @@ class GCMCMDSimulation(_BaseMDSimulation):
     *Cavity-biased insertion* is enabled automatically when
     ``cavity_bias=True`` (default False).  It pre-screens random positions
     against a coarse grid and preferentially places trial particles in low-
-    energy voids.  The required bias correction factor is applied
-    automatically so that detailed balance is preserved.
+    energy voids, as a Rosenbluth insertion: of ``n`` uniform probes, probe
+    i is taken with probability w_i / W (w = exp(-beta dU)), and the
+    deletion weighs the atom's position against n - 1 fresh probes
+    (Frenkel & Smit, configurational bias for one atom).  Exact detailed
+    balance (tests/test_laws_mc.py).  Before 0.4.0a28 the lowest-energy
+    probe was taken and the deletion had no Rosenbluth weight, which broke
+    detailed balance (forward flux 27 % too high in that test; ADR-0077 a1).
 
     *Energy-biased deletion* (``energy_bias_del=True``, default False) picks
     the deletion candidate with probability proportional to
-    ``exp(+beta u_i)`` (local energy) rather than uniformly.  The bias
-    correction  ``exp(-beta u_i) / Z``  is applied to the acceptance criterion.
+    ``exp(+beta u_i)`` (local energy) rather than uniformly.  Both moves
+    carry the ratio of the proposal probabilities, -ln(n w_k) on deletion
+    and +ln(n w_k) of the new atom on insertion, which makes them exact
+    (ADR-0077 a1; before 0.4.0a28 the deletion carried +ln w_k and the
+    insertion nothing).
 
     Both extensions can be combined independently.
 
@@ -473,9 +481,11 @@ class GCMCMDSimulation(_BaseMDSimulation):
             Uniform random position in the unit cell.
 
         Cavity-biased mode (cavity_bias=True):
-            Sample ``n_probe`` random positions and return the one with
-            the lowest local energy.  The bias correction factor is stored
-            in ``self._last_ins_bias_log``.
+            Rosenbluth insertion: sample ``n_probe`` uniform positions and
+            pick probe i with probability w_i / W, w = exp(-beta dU).  The
+            log of the proposal ratio, ln(n w_i / W), is stored in
+            ``self._last_ins_bias_log``; the reverse deletion carries the
+            matching Rosenbluth weight (``_deletion_rosenbluth_log``).
 
         The probe energy is computed by inserting a particle of the
         **active species** (``_active_sp`` when set, else ``self.species``).
@@ -487,22 +497,56 @@ class GCMCMDSimulation(_BaseMDSimulation):
             self._last_ins_bias_log = 0.0
             return pos_trial
 
-        n_probe = max(10, self.N // 2)
+        n_probe = self._n_probe(self.N)
         probes  = self.rng.uniform(0, 1, (n_probe, 3)) @ self.lattice
         energies = np.array([self._probe_energy(p) for p in probes])
-        idx_best = int(np.argmin(energies))
-        pos_trial = probes[idx_best]
-        if not np.isfinite(energies[idx_best]):
+        if not np.any(np.isfinite(energies)):
             # every probe in the ESM exclusion zone: the trial is rejected
             self._last_ins_bias_log = 0.0
-            return pos_trial
+            return probes[0]
 
+        # ADR-0077 a1: the probe is drawn with probability w / W (it was the
+        # lowest-energy one, which no tractable correction makes exact).
         log_w  = -self._beta * energies
-        log_w -= log_w.max()
-        log_Z  = np.log(np.sum(np.exp(log_w)))
-        self._last_ins_bias_log = (log_w[idx_best] - log_Z
-                                   + np.log(float(n_probe)))
-        return pos_trial
+        top    = log_w[np.isfinite(log_w)].max()
+        log_W  = top + np.log(np.sum(np.exp(log_w - top)))
+        idx    = int(self.rng.choice(n_probe, p=np.exp(log_w - log_W)))
+        # in logs: a probe whose w underflows keeps a finite correction
+        self._last_ins_bias_log = float(np.log(n_probe) + log_w[idx] - log_W)
+        return probes[idx]
+
+    @staticmethod
+    def _n_probe(n_atoms: int) -> int:
+        """Rosenbluth probes of a cavity-biased move that inserts into, or
+        deletes back to, a system of ``n_atoms`` atoms."""
+        return max(10, n_atoms // 2)
+
+    def _deletion_rosenbluth_log(self, idx: int, u_old: float) -> float:
+        """ln(n w_old / W_old) of the reverse of a Rosenbluth insertion:
+        W_old sums w = exp(-beta dU) over the atom's own position (dU = its
+        local energy u_old) and n - 1 uniform probes, all in the system
+        without the atom (ADR-0077 a1)."""
+        keep = [j for j in range(self.N) if j != idx]
+        pos_wo = self.positions[keep]
+        types_wo = [self.atom_types[j] for j in keep]
+        n_probe = self._n_probe(len(keep))
+        probes = self.rng.uniform(0, 1, (n_probe - 1, 3)) @ self.lattice
+        e_wo = (float(call_force_fn(self._force_fn, self.lattice, pos_wo, types_wo,
+                                    need_stress=False)[0]) if keep else 0.0)
+        sp = self.atom_types[idx]
+        du = [u_old]
+        for p in probes:
+            try:
+                e = call_force_fn(self._force_fn, self.lattice,
+                                  np.vstack([pos_wo, p[None, :]]), types_wo + [sp],
+                                  need_stress=False)[0]
+                du.append(float(e) - e_wo)
+            except ESMBoundaryError:
+                du.append(float("inf"))
+        log_w = -self._beta * np.array(du)
+        top = log_w.max()
+        log_W = top + np.log(np.sum(np.exp(log_w - top)))
+        return float(np.log(n_probe) + log_w[0] - log_W)
 
     def _probe_energy(self, r_trial: np.ndarray) -> float:
         """
@@ -563,6 +607,29 @@ class GCMCMDSimulation(_BaseMDSimulation):
                                    need_stress=False)
         return e_full - float(e_wo)
 
+    def _del_bias_log_of(self, positions, atom_types, k: int) -> float:
+        """ln(n w_k) of an energy-biased deletion picking atom k of the given
+        configuration (n candidates of k's species, w ~ exp(+beta u_i)).
+        An insertion needs it for the reverse deletion: with the bias on
+        both moves the ratio carries it, or a saturated deletion breaks
+        detailed balance (ADR-0077 a1)."""
+        idx = [i for i, s in enumerate(atom_types) if s == atom_types[k]]
+        if len(idx) <= 1:
+            return 0.0
+        e_full = float(call_force_fn(self._force_fn, self.lattice, positions, atom_types,
+                                     need_stress=False)[0])
+        e_loc = []
+        for i in idx:
+            keep = [j for j in range(len(atom_types)) if j != i]
+            e_wo = call_force_fn(self._force_fn, self.lattice, positions[keep],
+                                 [atom_types[j] for j in keep], need_stress=False)[0]
+            e_loc.append(e_full - float(e_wo))
+        log_w = self._beta * np.array(e_loc)
+        log_w -= log_w.max()
+        w = np.exp(log_w)
+        w /= w.sum()
+        return float(np.log(len(idx) * w[idx.index(k)] + 1e-300))
+
     def _delta_U_insertion(self, r_new: np.ndarray) -> float:
         """delta_U for inserting one particle at r_new [eV]."""
         return self._probe_energy(r_new)
@@ -604,7 +671,10 @@ class GCMCMDSimulation(_BaseMDSimulation):
         w     /= w.sum()
         chosen_local = int(self.rng.choice(len(species_idx), p=w))
         idx    = species_idx[chosen_local]
-        self._last_del_bias_log = float(np.log(w[chosen_local] + 1e-300))
+        # q_del = w_k instead of 1 / n: the acceptance carries
+        # -ln(n w_k) (ADR-0077 a1; it carried +ln w_k, which broke
+        # detailed balance by -2 ln w_k - ln n).
+        self._last_del_bias_log = float(np.log(len(species_idx) * w[chosen_local] + 1e-300))
         return idx
 
     # ------------------------------------------------------------------ #
@@ -655,6 +725,10 @@ class GCMCMDSimulation(_BaseMDSimulation):
                 ln_acc = (np.log(V / (Lam3 * (self.N + 1)))
                           + beta * (mu - dU)
                           - getattr(self, '_last_ins_bias_log', 0.0))
+                if self.energy_bias_del and np.isfinite(ln_acc):
+                    ln_acc += self._del_bias_log_of(
+                        np.vstack([self.positions, r_new[None, :]]),
+                        self.atom_types + [active_sp], self.N)
 
                 if ln_acc >= 0.0 or np.log(self.rng.random()) < ln_acc:
                     self._accept_insertion(r_new)
@@ -680,7 +754,10 @@ class GCMCMDSimulation(_BaseMDSimulation):
                 # not see it, which is how the earlier check passed.
                 ln_acc = (np.log(Lam3 * self.N / V)
                           + beta * (-mu - dU)
-                          + getattr(self, '_last_del_bias_log', 0.0))
+                          - getattr(self, '_last_del_bias_log', 0.0))
+                if self.cavity_bias and np.isfinite(ln_acc):
+                    # reverse of a Rosenbluth insertion: + ln(n w_old / W_old)
+                    ln_acc += self._deletion_rosenbluth_log(idx, -dU)
 
                 if ln_acc >= 0.0 or np.log(self.rng.random()) < ln_acc:
                     self._accept_deletion(idx)

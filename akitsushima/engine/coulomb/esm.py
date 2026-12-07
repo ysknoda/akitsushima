@@ -671,6 +671,17 @@ class ESMCalculator:
                  was 69 % of a bc2 call at 96x96x384.
         """
         lattice = np.asarray(lattice, dtype=float)
+        # The xy grid takes x along a and y along b; a cell rotated about z
+        # (still rectangular, so accepted) is computed in the frame where a
+        # lies along +x and the results are rotated back (ADR-0077 a1: a
+        # 30 deg turn of a slab changed E by 0.6 eV).
+        theta = float(np.arctan2(lattice[0, 1], lattice[0, 0]))
+        if abs(theta) > 1e-12:
+            c, s = np.cos(theta), np.sin(theta)
+            Rz = np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])  # lab -> frame
+            E, F, S = self.__call__(lattice @ Rz.T, np.asarray(positions, float) @ Rz.T,
+                                    atom_types, need_stress)
+            return E, F @ Rz, (None if S is None else Rz.T @ S @ Rz)
         positions = self._to_esm_frame(lattice, positions)
 
         # Update geometry (rebuilds grids if lattice changed)

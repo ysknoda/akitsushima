@@ -153,8 +153,11 @@ def _auto_k_shells(recip: np.ndarray, alpha: float,
     integer cutoff cannot express.
     """
     k_cut = 2.0 * alpha * math.sqrt(-math.log(accuracy))
-    b_norm = np.linalg.norm(recip, axis=1)
-    return np.maximum(1, np.ceil(k_cut / b_norm).astype(int)), k_cut
+    # k = sum_i h_i b_i with h_i = k . a_i / (2 pi), so |h_i| <= k_cut |a_i| / (2 pi).
+    # k_cut / |b_i| equals that only for orthogonal axes; on a sheared
+    # basis it is smaller and drops k-vectors inside the sphere (ADR-0077 a1).
+    a_norm = 2.0 * np.pi * np.linalg.norm(np.linalg.inv(recip).T, axis=1)
+    return np.maximum(1, np.ceil(k_cut * a_norm / (2.0 * np.pi)).astype(int)), k_cut
 
 
 def ewald_sum(lattice: np.ndarray,
