@@ -499,6 +499,73 @@ generated, so decision 3's stop criterion (hand-written per fit) did
 not apply.  `fit` YAML templates do not list `check_laws` (it defaults
 to true); the `mlip` template does.
 
+## Decision 4 stopped: local-environment classes in active learning (2026-12-08)
+
+Grilling Q1-Q12 (2026-12-08), all as recommended:
+
+- Q1 "covered" is a *set* criterion: every atom's class appears somewhere
+  in the training set (the multiset of the decision would never hold on
+  thermal frames; deviation recorded here).
+- Q2 equivalence is K3's isometry within tol, swept over thermal
+  amplitudes; Q3 cluster radius = the descriptor's r_cut.
+- Q4 an offline replay on the saved ADR-0037 validation frames comes
+  first.  Stop if, at every tol, under 5 % of the frames sent to the
+  oracle are covered; a tol covering over 95 % is too coarse.
+- Q5 covered candidates are dropped without refill (fill-from-failed
+  filtered too); Q6 the GeSn set-up of ADR-0037, with a pure-Si control
+  in the replay.
+- Q7 metric: oracle calls to reach the unfiltered arm's final F RMSE,
+  paired over 6 seeds; Q8 `ClassLibrary` in `symmetry/local.py`; Q9 an
+  opt-in `active.select.class_filter` only if the replay passes; Q10
+  covers time at most 10 % of the round's exploration time; Q11 three
+  arms x 6 seeds with current code; Q12 0.4.0a30 either way.
+
+**Implemented.**  `ClassLibrary(radius, tol)`: `add`, `classify`,
+`covers`, the leader rule of `local_symmetry_classes` across
+structures, numpy only.  Laws (tests/test_symmetry_core.py): a library
+built from one cell gives that cell's classes (2.5 and 4 A); the perfect
+Si library does not cover the vacancy cell, the vacancy library covers
+the perfect cell and a rotated, translated copy, not a relabelled one.
+Replay: `benchmarks/a4_replay.py`.
+
+**Replay, GeSn** (`benchmarks/a4_replay.jsonl`; 6 seeds x 5 rounds,
+r 5.0 A, uncertainty arms of ADR-0037):
+
+| tol [A] | classes (mean) | sent to oracle and covered | candidates covered | covers s / frame |
+|---|---|---|---|---|
+| 0.05 | 2231 | 4 / 278 (1.4 %) | 8 / 796 | 0.010 |
+| 0.1 | 2219 | 4 / 278 (1.4 %) | 8 / 796 | 0.044 |
+| 0.2 | 2119 | 2 / 278 (0.7 %) | 4 / 796 | 0.316 |
+| 0.3 | 1215 | 3 / 278 (1.1 %) | 5 / 796 | 0.108 |
+| 0.5 | 691 | 21 / 278 (7.6 %) | 28 / 796 | 0.098 |
+
+At 0.5 A, 12 of the 21 are round-0 frames filled from the failed ones
+(near the start structure); rounds 1-4 give 9 / 240 (3.8 %).  0.5 A is a
+fifth of the Ge-Ge bond and no longer a local-symmetry tolerance.
+
+**Replay, pure Si** (`benchmarks/a4_replay_si.jsonl`; SW Si, library of
+20 frames at 300 K, 20 fresh frames per temperature, 64 atoms):
+
+| tol [A] | classes | covered 300 K | 900 K | 1500 K |
+|---|---|---|---|---|
+| 0.05 | 1280 | 0 / 20 | 0 / 20 | 0 / 20 |
+| 0.1 | 1273 | 0 / 20 | 0 / 20 | 0 / 20 |
+| 0.2 | 44 | 13 / 20 | 0 / 20 | 0 / 20 |
+| 0.3 | 2 | 19 / 20 | 0 / 20 | 0 / 20 |
+| 0.5 | 1 | 20 / 20 | 10 / 20 | 0 / 20 |
+
+Near the transition (0.1 A) the isometry search explodes: 1873 s to
+build, up to 3077 s to test 20 frames.
+
+**Outcome: stopped (Q4).**  On thermal frames the isometry classes are
+either one per atom (nothing covered) or collapse to one or two classes
+(only "diamond-like" left, hot frames still not covered); no tolerance
+gives a useful in-between partition, and GeSn's random Sn never
+collapses.  The live loop was not run and `class_filter` was not added.
+`ClassLibrary` stays as part of K3.  Re-evaluate if a descriptor-space
+(not isometry) class notion is proposed, or active learning moves to
+relaxed / ideal structures where K3's classes are exact.
+
 ## Consequences
 
 - akitsushima becomes the package whose symmetry code other packages

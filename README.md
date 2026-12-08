@@ -317,6 +317,12 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a30 (ADR-0077 a4, stopped): `symmetry.local.ClassLibrary` --
+> local-symmetry classes across structures (`add`, `classify`,
+> `covers`).  As an active-learning filter it failed the offline replay
+> (benchmarks/a4_replay.py): on thermal frames the classes are one per
+> atom or collapse to one, so no `class_filter` option was added.
+>
 > 0.4.0a29 (ADR-0077 a3): `fit` and `mlip` declare, per fitted force
 > field, which laws hold exactly, approximately (with tolerance and
 > reason) or not at all, check them on the smallest training structure

@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 __all__ = [
+    "ClassLibrary",
     "LocalClass",
     "class_partition",
     "cluster_automorphisms",
@@ -294,3 +295,72 @@ def class_partition(classes: Sequence[LocalClass]) -> list[tuple[int, ...]]:
     """The classes as a sorted list of sorted atom tuples (for comparing
     with Wyckoff orbits or with another radius)."""
     return sorted(tuple(sorted(c.members)) for c in classes)
+
+
+class ClassLibrary:
+    """Local-symmetry classes across many structures (ADR-0077 decision 4).
+
+    A library holds one representative cluster per class.  An atom of any
+    structure joins the first representative (in insertion order) whose
+    centre species and descriptor agree and to which an isometry within
+    ``tol`` exists -- the leader rule of ``local_symmetry_classes``, so a
+    library built from one cell gives that cell's classes.  Members are
+    never compared with each other, only with representatives.
+
+    radius : cluster radius [A] (the descriptor's r_cut in active
+             learning).
+    tol    : largest allowed distance between a mapped neighbour and its
+             partner [A].
+    """
+
+    def __init__(self, radius: float, tol: float):
+        self.radius = float(radius)
+        self.tol = float(tol)
+        self._reps: list[tuple] = []  # (centre, vec, sp, descriptor)
+
+    def __len__(self) -> int:
+        return len(self._reps)
+
+    def _find(self, centre, vec, sp) -> int:
+        desc = _descriptor(vec, sp)
+        for j, (c, v, s, d) in enumerate(self._reps):
+            if c != centre or not _descriptors_agree(d, desc, self.tol):
+                continue
+            if find_isometry(vec, sp, v, s, self.tol) is not None:
+                return j
+        return -1
+
+    def classify(self, lattice, positions, species, add: bool = False,
+                 fractional: bool = False, stop_at_new: bool = False) -> np.ndarray:
+        """Class index of every atom; -1 for an atom whose environment is
+        in no class.  ``add`` makes such an atom a new representative.
+        ``stop_at_new`` (without ``add``) returns at the first unknown
+        atom, leaving the rest at -1."""
+        lattice = np.asarray(lattice, dtype=float)
+        pos = np.asarray(positions, dtype=float).reshape(-1, 3)
+        if fractional:
+            pos = pos @ lattice
+        sp = _labels(species)
+        ids = np.full(len(pos), -1, dtype=np.int64)
+        for i in range(len(pos)):
+            vec, nsp = neighbour_cluster(lattice, pos, sp, i, self.radius)
+            j = self._find(sp[i], vec, nsp)
+            if j < 0 and add:
+                self._reps.append((sp[i], vec, nsp, _descriptor(vec, nsp)))
+                j = len(self._reps) - 1
+            ids[i] = j
+            if j < 0 and stop_at_new:
+                break
+        return ids
+
+    def add(self, lattice, positions, species, fractional: bool = False) -> np.ndarray:
+        """Classify a structure, adding its new environments as classes."""
+        return self.classify(lattice, positions, species, add=True,
+                             fractional=fractional)
+
+    def covers(self, lattice, positions, species, fractional: bool = False) -> bool:
+        """True when every atom's environment is already a class (the set
+        criterion of ADR-0077 decision 4, Q1)."""
+        ids = self.classify(lattice, positions, species, fractional=fractional,
+                            stop_at_new=True)
+        return bool(np.all(ids >= 0))

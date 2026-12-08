@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 
 from akitsushima.symmetry.local import (
+    ClassLibrary,
     class_partition,
     cluster_automorphisms,
     find_isometry,
@@ -561,3 +562,56 @@ def test_burnside_equals_explicit_orbits():
                 by.setdefault(o.composition, []).append(o.size)
             assert all(sum(s) == multinomial(c) for c, s in by.items())
             assert all(len(perms) % o.size == 0 for o in orbs)
+
+
+# ---------------------------------------------------------------------------
+# K3 across structures: the class library of ADR-0077 decision 4.
+# ---------------------------------------------------------------------------
+
+
+def _perfect_si(lat):
+    from akitsushima import build as B
+
+    a = float(np.linalg.norm(lat[0])) / 2.0
+    s = B.supercell(B.bulk("diamond", "Si", a), matrix=[2, 2, 2])
+    return np.asarray(s["lattice"]), np.asarray(s["positions"]), [14] * len(s["atom_types"])
+
+
+@pytest.mark.parametrize("radius", [2.5, 4.0])
+def test_k3_library_of_one_cell_gives_its_classes(radius):
+    lat, pos, nums = _vacancy()
+    lib = ClassLibrary(radius, 1e-6)
+    ids = lib.add(lat, pos, nums)
+    part = sorted(
+        tuple(int(i) for i in np.flatnonzero(ids == k)) for k in range(len(lib))
+    )
+    assert part == class_partition(local_symmetry_classes(lat, pos, nums, radius, 1e-6))
+    assert lib.covers(lat, pos, nums)
+    assert len(lib) == len(part)
+
+
+def test_k3_library_coverage_across_structures():
+    lat, pos, nums = _vacancy()
+    plat, ppos, pnums = _perfect_si(lat)
+    # At 2.5 A (first shell) the vacancy cell has bulk atoms and the four
+    # vacancy neighbours; the perfect cell has bulk atoms only.
+    perfect = ClassLibrary(2.5, 1e-6)
+    perfect.add(plat, ppos, pnums)
+    assert len(perfect) == 1
+    assert not perfect.covers(lat, pos, nums)
+    vac = ClassLibrary(2.5, 1e-6)
+    vac.add(lat, pos, nums)
+    assert vac.covers(plat, ppos, pnums)
+    # Isometries of the whole structure: a rotated, translated copy.
+    rng = np.random.default_rng(3)
+    Q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    shift = rng.normal(size=3)
+    assert vac.covers(lat @ Q.T, pos @ Q.T + shift, nums)
+    # Species matter: one Si relabelled is not covered.
+    other = list(nums)
+    other[0] = 32
+    assert not vac.covers(lat, pos, other)
+    # classify without add leaves the library unchanged.
+    n = len(perfect)
+    ids = perfect.classify(lat, pos, nums)
+    assert len(perfect) == n and np.sum(ids < 0) == 4
