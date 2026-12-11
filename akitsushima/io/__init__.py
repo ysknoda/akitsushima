@@ -1,6 +1,6 @@
 from .efs import read_efs_file, write_efs_file
 from .poscar import parse_poscar, write_poscar
-from .dataset import build_training_set
+from .dataset import attach_runs, build_training_set
 from .training_set import load_training_set
 from .vasp import read_outcar, read_vasprun
 from .structure import (
@@ -27,6 +27,7 @@ __all__ = [
     "read_outcar",
     "load_training_set",
     "build_training_set",
+    "attach_runs",
     "read_structure",
     "write_structure",
     "read_extxyz",

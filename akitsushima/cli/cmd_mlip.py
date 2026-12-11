@@ -173,6 +173,24 @@ def _structures_and_descriptor(desc_cfg, csv_path, poscar_dir, species, verbose)
     return structs, desc
 
 
+def _print_val_split(split, fit_kw, manifest):
+    """One log line on the train / validation split (ADR-0079)."""
+    if not split:
+        return
+    nt, nv = split["n_train_structures"], split["n_val_structures"]
+    if split["group"] == "run":
+        extra = (f" (+ {split['n_train_only']} train-only)"
+                 if split.get("n_train_only") else "")
+        print(f"  Validation  : by run ({fit_kw.get('val_stratify')}, "
+              f"val_fraction={fit_kw['val_fraction']}, "
+              f"val_seed={fit_kw['val_seed']}; manifest {manifest})")
+        print(f"                train {split['n_train_runs']} runs / {nt} "
+              f"structures{extra}, val {split['n_val_runs']} runs / {nv} structures")
+    else:
+        print(f"  Validation  : by structure (val_fraction={fit_kw['val_fraction']}, "
+              f"val_seed={fit_kw['val_seed']}): train {nt} / val {nv} structures")
+
+
 def _physics(ml, species, r_cut=None, atomic=True):
     """(PairBaseline or None, physics_config JSON) from mlip.baseline,
     mlip.isolated_atom_energy (ADR-0014) and mlip.coulomb_baseline
@@ -531,6 +549,27 @@ def cmd_mlip(args) -> int:
     fit_kw = dict(
         val_fraction=ml_cfg.get("val_fraction", 0.2), val_seed=ml_cfg.get("val_seed", 0)
     )
+    # ADR-0079: validation by whole run (opt-in; absent = by structure)
+    val_group = str(ml_cfg.get("val_group") or "structure").lower()
+    if val_group not in ("structure", "run"):
+        print(f"ERROR: mlip.val_group must be structure | run, got {val_group!r}.")
+        return 1
+    val_manifest = ml_cfg.get("val_manifest")
+    if val_group == "run":
+        if not atomic:
+            print("ERROR: mlip.val_group 'run' needs mlip.form: atom_centred "
+                  "(ADR-0079).")
+            return 1
+        if not val_manifest:
+            print("ERROR: mlip.val_group 'run' needs mlip.val_manifest (the "
+                  "manifest.csv written by akitsushima dataset).")
+            return 1
+        val_stratify = str(ml_cfg.get("val_stratify", "composition")).lower()
+        if val_stratify not in ("composition", "none"):
+            print(f"ERROR: mlip.val_stratify must be composition | none, "
+                  f"got {val_stratify!r}.")
+            return 1
+        fit_kw.update(val_group="run", val_stratify=val_stratify)
     test_table = None
     test_structs = None
     extra_summary = {}
@@ -548,6 +587,14 @@ def cmd_mlip(args) -> int:
             f"  Descriptor  : ACSF  r_cut={desc.r_cut} A  species="
             f"{desc.species}  per atom={desc.n_per_atom}"
         )
+        if val_group == "run":
+            from ..io.dataset import attach_runs
+
+            try:
+                structs = attach_runs(structs, val_manifest)
+            except (OSError, ValueError) as exc:
+                print(f"ERROR: {exc}")
+                return 1
         try:
             base, model.physics_config = _physics(ml_cfg, desc.species, desc.r_cut)
         except (ValueError, KeyError) as exc:
@@ -574,6 +621,7 @@ def cmd_mlip(args) -> int:
         sections.append(
             (f"atom-centred {model_type.upper()} fitting", _time.perf_counter() - t1)
         )
+        _print_val_split(getattr(model, "val_split_", None), fit_kw, val_manifest)
         test_csv = ml_cfg.get("test_csv")
         if test_csv and os.path.isfile(test_csv):
             tdir = ml_cfg.get(
@@ -705,6 +753,8 @@ def cmd_mlip(args) -> int:
     summary = {"model": model_path, "engine": engine, "form": form, **extra_summary}
     if laws is not None:
         summary["laws"] = laws
+    if getattr(model, "val_split_", None):
+        summary["val_split"] = dict(model.val_split_)
     for name, sc in (
         ("train", getattr(model, "_train_sc", None)),
         ("val", getattr(model, "_val_sc", None)),

@@ -912,6 +912,12 @@ mlip:
 #   batch_size:    256        # rows per batch (row_independent, or batch_structures: null)
 #   weight_decay:  1.0e-6
 #   early_stopping_patience: 150
+#   val_fraction:  0.2        # validation share (drives reg_search, early stop)
+#   val_seed:      0
+#   val_group:     structure  # structure (default) | run: hold out whole
+#                             # VASP runs (ADR-0079); needs val_manifest:
+#   val_manifest:  ./training_set/manifest.csv   # from akitsushima dataset
+#   val_stratify:  composition  # composition | none (val_group: run)
 #   standardize:   zscore     # zscore (default for nn) | pca: the ELM's
 #   pca_eps:       1.0e-3     # whitening map (also form: atom_centred,
 #   pca_drop:      0.0        # per species; ADR-0013 addendum)

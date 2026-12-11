@@ -49,7 +49,8 @@ here) cannot be fitted by a potential whose zero is the isolated atom.
    consecutive groups, and one run is drawn from each group (seeded).
    `mlip`'s internal `val_fraction` still splits by frame (one frame = one
    structure), so its validation score is optimistic on trajectory data.
-   The held-out test set is the honest number.
+   The held-out test set is the honest number.  (ADR-0079 adds the
+   opt-in `mlip.val_group: run`, which holds out whole runs.)
 5. **One data set for `fit` and `mlip` (Q11).**  The isolated-atom shift
    is applied once in `dataset`.  An MLIP trained on it uses
    `isolated_atom_energy: {Ge: 0, Sn: 0}`.
