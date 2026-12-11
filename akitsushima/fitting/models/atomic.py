@@ -28,7 +28,7 @@ import time as _time
 
 import numpy as np
 
-from .csv_io import load_weights_csv, structure_grouped_split
+from .csv_io import load_weights_csv, run_grouped_split, structure_grouped_split
 from .elm import ELMModel, feature_std, pca_whitening, solve_constrained
 from .quantized_elm import QuantizedELMModel
 from ._api import atomic_mlip
@@ -109,9 +109,16 @@ def _row_weights(model, labels, w_unit, w_user):
     return w_cat * w_unit**2 * w_user
 
 
-def _prepare(model, structures, descriptor, weight_csv, val_fraction, val_seed):
+def _prepare(model, structures, descriptor, weight_csv, val_fraction, val_seed,
+             val_group=None, val_stratify="composition"):
     """Common part of the atom-centred fits: data, rows, weights, split,
-    per-species descriptor statistics over the training atoms."""
+    per-species descriptor statistics over the training atoms.
+
+    ``val_group`` None or ``'structure'``: the structure-grouped split
+    (default, unchanged).  ``'run'`` (ADR-0079): whole runs, read from
+    each structure dict's ``"run"``, go to validation, stratified by
+    composition (``val_stratify``) as ``dataset`` does.  The split's
+    counts are kept in ``model.val_split_``."""
     data = (
         structures
         if isinstance(structures, AtomicData)
@@ -130,7 +137,15 @@ def _prepare(model, structures, descriptor, weight_csv, val_fraction, val_seed):
     # is drawn over the other structures alone, so it is the one those
     # structures get without the additions.
     only = np.array([bool(s.get("train_only")) for s in data.structures])
-    if only.any():
+    group = "structure" if val_group is None else str(val_group).lower()
+    runs = None
+    if group == "run":
+        idx_tr, idx_val, runs = _run_split(
+            model, data, lab, sid, only, val_fraction, val_seed, val_stratify
+        )
+    elif group != "structure":
+        raise ValueError(f"val_group must be structure | run, got {val_group!r}.")
+    elif only.any():
         keep = np.flatnonzero(~only[sid])
         i_tr, i_val = structure_grouped_split(
             lab[keep],
@@ -149,6 +164,13 @@ def _prepare(model, structures, descriptor, weight_csv, val_fraction, val_seed):
         )
     tr = np.unique(sid[idx_tr])
     val = np.unique(sid[idx_val])
+    split = {"group": group, "n_train_structures": len(tr),
+             "n_val_structures": len(val)}
+    if runs is not None:
+        split["n_train_runs"] = len({runs[k] for k in tr if runs[k] is not None})
+        split["n_val_runs"] = len({runs[k] for k in val})
+        split["n_train_only"] = int(only.sum())
+    model.val_split_ = split
     n_sp = len(desc.species)
     Dc = desc.n_per_atom
     mean, std = np.zeros((n_sp, Dc)), np.ones((n_sp, Dc))
@@ -181,6 +203,38 @@ def _prepare(model, structures, descriptor, weight_csv, val_fraction, val_seed):
     model._X_P = P
     model._G_train = G_train
     return data, y, lab, w_row, sid, ptr, tr, val
+
+
+def _run_split(model, data, lab, sid, only, val_fraction, val_seed, stratify):
+    """Row indices (train, val) of the run-grouped split (ADR-0079) and the
+    run label per structure (None for ``train_only`` structures, which
+    always train).  A run's composition is taken over the descriptor's
+    species, in its (atomic-number) order."""
+    caller = type(model).__name__ + ".fit"
+    species = list(data.descriptor.species)
+    runs, comps, pool = [], [], []
+    for k, s in enumerate(data.structures):
+        if only[k]:
+            runs.append(None)
+            continue
+        r = s.get("run")
+        if r is None:
+            raise ValueError(
+                f"{caller}: val_group 'run' needs a 'run' entry in every "
+                f"structure dict; structure {s.get('name', k)!r} has none "
+                f"(akitsushima mlip reads it from mlip.val_manifest).")
+        types = list(s["atom_types"])
+        runs.append(r)
+        comps.append(tuple(round(types.count(sp) / len(types), 12) for sp in species))
+        pool.append(k)
+    is_val_pool = run_grouped_split(
+        [runs[k] for k in pool], comps, val_fraction=val_fraction,
+        val_seed=val_seed, stratify=stratify, caller=caller)
+    is_val = np.zeros(len(data.structures), dtype=bool)
+    is_val[np.asarray(pool, dtype=np.int64)[is_val_pool]] = True
+    rows = np.arange(len(lab), dtype=np.int64)
+    is_val_row = is_val[sid]
+    return rows[~is_val_row], rows[is_val_row], runs
 
 
 def _present(J, lk):
@@ -388,6 +442,8 @@ class AtomicELMModel:
         weight_csv=None,
         val_fraction: float = 0.2,
         val_seed: int = 0,
+        val_group=None,
+        val_stratify: str = "composition",
     ) -> "AtomicELMModel":
         """
         Fit on a list of structure dicts (or an :class:`AtomicData`) with
@@ -397,13 +453,15 @@ class AtomicELMModel:
         ``ref_stress`` (3, 3) [eV/A^3, compressive-positive]); a model built
         with ``baseline=`` subtracts it from them here.  ``seed`` (constructor)
         fixes the random hidden layer, ``val_seed`` the structure-grouped
-        validation split.  Rows, weights and the structure-grouped
-        validation split are those of the tabular models on the same
-        structures (ADR-0005, decisions 3 and 4).
+        validation split (``val_group='run'``: whole runs, from each dict's
+        ``"run"``, stratified by ``val_stratify``; ADR-0079).  Rows,
+        weights and the structure-grouped validation split are those of the
+        tabular models on the same structures (ADR-0005, decisions 3 and 4).
         """
         t0 = _time.perf_counter()
         data, y, lab, w_row, _, ptr, tr, val = _prepare(
-            self, structures, descriptor, weight_csv, val_fraction, val_seed
+            self, structures, descriptor, weight_csv, val_fraction, val_seed,
+            val_group, val_stratify,
         )
         Dc = data.descriptor.n_per_atom
         t1 = _time.perf_counter()

@@ -317,6 +317,12 @@
 > the cell list instead of building all N^2: 10^4 ions 0.34 s and 48 MB
 > instead of 9.7 s and 5.2 GB.
 >
+> 0.4.0a31 (ADR-0079): `mlip.val_group: run` draws the validation split
+> by whole VASP run (from `val_manifest`, the `dataset` manifest.csv;
+> `val_stratify: composition | none`) instead of by ionic step, for the
+> atom-centred ELM / QELM / NN.  Absent, the split is unchanged.  The log
+> and mlip_summary.json report the runs and structures on each side.
+>
 > 0.4.0a30 (ADR-0077 a4, stopped): `symmetry.local.ClassLibrary` --
 > local-symmetry classes across structures (`add`, `classify`,
 > `covers`).  As an active-learning filter it failed the offline replay

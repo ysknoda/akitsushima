@@ -189,30 +189,89 @@ def _split_runs(
     comps: list[tuple], test_fraction: float, stratify: str, seed: int
 ) -> list[bool]:
     """True = test.  Stratified: runs sorted by composition, cut into
-    n_test consecutive groups, one drawn at random from each."""
+    n_test consecutive groups, one drawn at random from each (the draw is
+    ``csv_io.draw_runs``, shared with mlip ``val_group: run``)."""
+    from ..fitting.models.csv_io import draw_runs
+
     n = len(comps)
     n_test = int(round(test_fraction * n))
-    is_test = [False] * n
     if n_test == 0:
-        return is_test
+        return [False] * n
     if n_test >= n:
         raise ValueError(
             f"dataset.split.test_fraction {test_fraction} leaves "
             f"no training run ({n} runs)."
         )
-    rng = np.random.default_rng(seed)
-    if stratify == "composition":
-        order = sorted(range(n), key=lambda i: (comps[i], i))
-        for group in np.array_split(np.array(order), n_test):
-            is_test[int(rng.choice(group))] = True
-    elif stratify == "none":
-        for i in rng.choice(n, size=n_test, replace=False):
-            is_test[int(i)] = True
-    else:
+    if stratify not in ("composition", "none"):
         raise ValueError(
             f"dataset.split.stratify must be composition | none, got {stratify!r}."
         )
-    return is_test
+    return draw_runs(comps, n_test, stratify, seed)
+
+
+def attach_runs(structures, manifest: str, split: str = "train") -> list:
+    """
+    Copies of ``structures`` with ``"run"`` set from a ``dataset``
+    manifest (ADR-0079), for mlip ``val_group: run``.
+
+    Each structure is matched by its ``name`` (the ``struct_idx`` of
+    ``<split>/structures.csv``, as :func:`load_training_set` names it)
+    to the manifest row with that ``split`` and ``struct_idx``; the row's
+    ``natoms`` must equal the structure's atom count.  Structures flagged
+    ``train_only`` (active learning, ADR-0037) are copied unchanged.
+
+    Raises FileNotFoundError when the manifest is missing and ValueError
+    when it lacks a column, has no row for a structure, or disagrees on
+    the atom count.
+    """
+    if not os.path.isfile(manifest):
+        raise FileNotFoundError(f"val_manifest not found: '{manifest}'.")
+    rows = {}
+    with open(manifest, newline="") as fh:
+        reader = csv.DictReader(fh)
+        need = {"split", "struct_idx", "run", "natoms"}
+        missing = sorted(need - set(reader.fieldnames or ()))
+        if missing:
+            raise ValueError(
+                f"val_manifest '{manifest}' lacks column(s) {missing} "
+                f"(expected the manifest.csv written by akitsushima dataset).")
+        for r in reader:
+            if r["split"] == split:
+                rows[str(int(r["struct_idx"]))] = (r["run"], int(r["natoms"]))
+    if not rows:
+        raise ValueError(f"val_manifest '{manifest}' has no rows with "
+                         f"split == {split!r}.")
+    out, absent, wrong = [], [], []
+    for k, s in enumerate(structures):
+        s = dict(s)
+        if not s.get("train_only"):
+            name = str(s.get("name", k))
+            try:
+                key = str(int(name))
+            except ValueError:
+                key = name
+            hit = rows.get(key)
+            if hit is None:
+                absent.append(name)
+            else:
+                run, natoms = hit
+                if natoms != len(s["atom_types"]):
+                    wrong.append(f"{name} ({len(s['atom_types'])} atoms, "
+                                 f"manifest {natoms})")
+                s["run"] = run
+        out.append(s)
+    if absent:
+        raise ValueError(
+            f"val_manifest '{manifest}' has no {split!r} row for "
+            f"{len(absent)} of {len(out)} structure(s), e.g. struct_idx "
+            f"{absent[:5]}; it must be the manifest of the dataset that wrote "
+            f"structure.training_csv.")
+    if wrong:
+        raise ValueError(
+            f"val_manifest '{manifest}' disagrees on the atom count of "
+            f"{len(wrong)} structure(s), e.g. {wrong[:3]}; it must be the "
+            f"manifest of the dataset that wrote structure.training_csv.")
+    return out
 
 
 def _grouped(frame: dict):

@@ -12,6 +12,7 @@ import numpy as np
 
 __all__ = ["load_mlip_csv", "load_weights_csv",
            "infer_structure_ids", "structure_grouped_split",
+           "draw_runs", "run_grouped_split",
            "build_structure_index", "META_COLUMNS"]
 
 # Optional named columns (matched on the header, case-insensitive) that
@@ -629,6 +630,111 @@ def structure_grouped_split(labels       : Sequence,
     is_val_row = np.isin(structure_ids, val_structures)
 
     return all_rows[~is_val_row], all_rows[is_val_row]
+
+
+def draw_runs(comps    : Sequence,
+              n_pick   : int,
+              stratify : str,
+              seed     : int) -> list:
+    """
+    Pick ``n_pick`` of ``len(comps)`` runs; True = picked.
+
+    ``stratify='composition'`` sorts the runs by composition (ties by
+    index), cuts them into ``n_pick`` consecutive groups and draws one run
+    from each; ``'none'`` draws ``n_pick`` runs uniformly.  This is the
+    draw of ``akitsushima dataset``'s test split (moved here unchanged from
+    ``io.dataset._split_runs``, ADR-0079) and of ``val_group: run``.
+    Raises ValueError for an unknown ``stratify``.
+    """
+    n = len(comps)
+    picked = [False] * n
+    if n_pick <= 0:
+        return picked
+    rng = np.random.default_rng(seed)
+    if stratify == "composition":
+        order = sorted(range(n), key=lambda i: (comps[i], i))
+        for group in np.array_split(np.array(order), n_pick):
+            picked[int(rng.choice(group))] = True
+    elif stratify == "none":
+        for i in rng.choice(n, size=n_pick, replace=False):
+            picked[int(i)] = True
+    else:
+        raise ValueError(
+            f"stratify must be composition | none, got {stratify!r}.")
+    return picked
+
+
+def run_grouped_split(runs         : Sequence,
+                      comps        : Sequence,
+                      val_fraction : float = 0.2,
+                      val_seed     : int   = 0,
+                      stratify     : str   = "composition",
+                      caller       : str   = "run_grouped_split",
+                      ) -> np.ndarray:
+    """
+    Validation split **by run** (ADR-0079): every structure of a run goes
+    to the same side.
+
+    The frames of one VASP relaxation or MD run are strongly correlated,
+    so the structure-grouped split (:func:`structure_grouped_split`)
+    puts near-copies of a validation frame into training and the
+    validation score turns optimistic.  Here whole runs are held out.
+
+    Parameters
+    ----------
+    runs         : (S,) run label per structure (any hashable).
+    comps        : (S,) composition per structure (a tuple of fractions in
+                   one fixed species order); a run's composition is that of
+                   its structures, which must agree.
+    val_fraction : fraction of **runs** held out; ``<= 0`` disables the
+                   split.  At least one run goes to validation
+                   (``max(1, round(n_runs * val_fraction))``).
+    val_seed     : seed of the draw (:func:`draw_runs`).
+    stratify     : ``'composition'`` | ``'none'``, as in ``dataset``.
+    caller       : name used in error messages.
+
+    Returns
+    -------
+    is_val : (S,) bool ndarray -- True for a validation structure.
+
+    Raises
+    ------
+    ValueError
+        When a run's structures differ in composition, when the split
+        would leave no training run (fewer than two runs, or
+        ``val_fraction`` claiming them all), or for an unknown
+        ``stratify``.
+    """
+    runs = list(runs)
+    if len(comps) != len(runs):
+        raise ValueError(f"{caller}: {len(runs)} run labels but "
+                         f"{len(comps)} compositions.")
+    is_val = np.zeros(len(runs), dtype=bool)
+    if not runs or val_fraction <= 0.0:
+        return is_val
+    order, run_comp = [], {}
+    for r, c in zip(runs, comps):
+        c = tuple(c)
+        if r not in run_comp:
+            run_comp[r] = c
+            order.append(r)
+        elif run_comp[r] != c:
+            raise ValueError(
+                f"{caller}: run {r!r} holds structures of different "
+                f"composition ({run_comp[r]} and {c}); the run labels do not "
+                f"match the structures (wrong manifest?).")
+    n_runs = len(order)
+    n_val = max(1, int(round(n_runs * val_fraction)))
+    if n_val >= n_runs:
+        raise ValueError(
+            f"{caller}: val_fraction={val_fraction} over {n_runs} run(s) "
+            f"would hold out {n_val} run(s), leaving no training run.  A "
+            f"run-grouped split needs at least two runs.")
+    picked = draw_runs([run_comp[r] for r in order], n_val,
+                       str(stratify).lower(), int(val_seed))
+    val_runs = {r for r, p in zip(order, picked) if p}
+    is_val[:] = [r in val_runs for r in runs]
+    return is_val
 
 
 def build_structure_index(labels     : Sequence,

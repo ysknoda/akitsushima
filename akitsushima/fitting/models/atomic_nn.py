@@ -321,23 +321,28 @@ class AtomicNNModel:
         weight_csv=None,
         val_fraction: float = 0.2,
         val_seed: int = 0,
+        val_group=None,
+        val_stratify: str = "composition",
     ) -> "AtomicNNModel":
+        split = (val_fraction, val_seed, val_group, val_stratify)
         if not self.deterministic:
-            return self._fit(structures, descriptor, weight_csv, val_fraction, val_seed)
+            return self._fit(structures, descriptor, weight_csv, *split)
         n_thr = torch.get_num_threads()
         was = torch.are_deterministic_algorithms_enabled()
         torch.set_num_threads(1)
         torch.use_deterministic_algorithms(True)
         try:
-            return self._fit(structures, descriptor, weight_csv, val_fraction, val_seed)
+            return self._fit(structures, descriptor, weight_csv, *split)
         finally:
             torch.use_deterministic_algorithms(was)
             torch.set_num_threads(n_thr)
 
-    def _fit(self, structures, descriptor, weight_csv, val_fraction, val_seed):
+    def _fit(self, structures, descriptor, weight_csv, val_fraction, val_seed,
+             val_group=None, val_stratify="composition"):
         t0 = _time.perf_counter()
         data, y, lab, w_row, _, ptr, tr, val = _prepare(
-            self, structures, descriptor, weight_csv, val_fraction, val_seed
+            self, structures, descriptor, weight_csv, val_fraction, val_seed,
+            val_group, val_stratify,
         )
         # The network predicts every row (E, 3N F, 6 S) of a structure; rows
         # absent from the data (e.g. the S rows that ADR-0074 drops for

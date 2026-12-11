@@ -121,6 +121,8 @@ class AtomicELMEnsemble:
         weight_csv=None,
         val_fraction: float = 0.2,
         val_seed: int = 0,
+        val_group=None,
+        val_stratify: str = "composition",
     ) -> AtomicELMEnsemble:
         """Fit every member on the same structures (see
         :meth:`AtomicELMModel.fit`).  The first member runs the
@@ -130,9 +132,10 @@ class AtomicELMEnsemble:
             if isinstance(structures, AtomicData)
             else AtomicData(structures, descriptor, verbose=self.verbose)
         )
+        split = (val_fraction, val_seed, val_group, val_stratify)
         first = self._member(self.seeds[0])
         first.verbose = self.verbose
-        first.fit(data, None, weight_csv, val_fraction, val_seed)
+        first.fit(data, None, weight_csv, *split)
         factor, length = first._trial
         chosen = {
             "reg": first.reg,
@@ -145,7 +148,7 @@ class AtomicELMEnsemble:
         self.members = [first]
         for s in self.seeds[1:]:
             m = self._member(s, **chosen)
-            m.fit(data, None, weight_csv, val_fraction, val_seed)
+            m.fit(data, None, weight_csv, *split)
             self.members.append(m)
             if self.verbose:
                 print(
@@ -157,7 +160,8 @@ class AtomicELMEnsemble:
 
         probe = self._member(self.seeds[0])
         _, y, lab, _, _, ptr, tr, val = _prepare(
-            probe, data, None, weight_csv, val_fraction, val_seed)
+            probe, data, None, weight_csv, *split)
+        self.val_split_ = probe.val_split_
         self._train_sc = _scores(self, data, y, lab, ptr, tr, "train")
         self._val_sc = _scores(self, data, y, lab, ptr, val, "val") if len(val) else None
         if self.verbose:
