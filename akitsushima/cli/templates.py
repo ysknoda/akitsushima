@@ -1667,13 +1667,18 @@ _YAML_DATASET_DEFAULT = """\
 dataset:
   sources:                  # a run directory, or a parent whose sub-directories are runs
     - ./vasp_runs
+    # an entry may also be a mapping (ADR-0081): its own frames, and skip =
+    # ionic steps dropped from the start of each of its runs before frames
+    # (e.g. AIMD equilibration); manifest steps stay the true step numbers
+    # - {path: ./aimd_runs, frames: 10, skip: 250}
   reader:      vasprun      # vasprun (vasprun.xml) | outcar (OUTCAR) | extxyz
   #                         # extxyz (ADR-0034): each file is one run; labels
   #                         # energy / forces / stress (ASE sign), renamed by
   # extxyz_keys: {energy: energy, forces: forces, stress: stress}
   cross_check: true         # also read the other file; stop if any step disagrees
   energy:      wo_entropy   # wo_entropy | free | sigma0
-  frames:      all          # all | last | first_last | <stride>
+  frames:      all          # all | last | first_last | <stride> (keeps the last
+                            # step too); for sources without their own frames
   stress_frames: 0.02        # no S rows for frames with |V - V_first|/V_first above
                              # this: ISIF 3 keeps the first cell's plane-wave basis,
                              # a Pulay stress ~5 GPa x dV/V on GeSn at ENCUT 500

@@ -309,3 +309,120 @@ def test_isolated_atom_path_must_hold_one_atom_of_that_species(tmp_path):
     with pytest.raises(FileNotFoundError, match="no OUTCAR"):
         build_training_set(str(tmp_path / "runs"), output_dir=str(tmp_path / "out"),
                            isolated_atom_energy={"Ge": str(tmp_path / "nowhere"), "Sn": -0.6})
+
+
+# ------------------------------------- per-source frames / skip (ADR-0081)
+from akitsushima.io.dataset import _select, _select_run, _source_specs  # noqa: E402
+
+
+def test_skip_then_stride_on_a_750_step_aimd_run():
+    """750 steps, skip 250, frames 10: steps 251, 261, ..., 741 and the
+    last one, 750 (indices 250..740 by 10, then 749): 51 frames."""
+    idx = _select_run("r", [None] * 750, 10, 250)
+    assert idx == list(range(250, 750, 10)) + [749]
+    assert len(idx) == 51 and idx[0] == 250
+    # skip 0 is the global rule unchanged
+    for mode in ("all", "last", "first_last", 1, 3, 7):
+        assert _select_run("r", [None] * 20, mode, 0) == _select([None] * 20, mode)
+    assert _select_run("r", [None] * 20, "first_last", 5) == [5, 19]
+    with pytest.raises(ValueError, match="skip 20 leaves no ionic step"):
+        _select_run("r", [None] * 20, "all", 20)
+
+
+def test_source_specs_spelling_and_errors():
+    assert _source_specs("a", 4) == [{"path": "a", "frames": 4, "skip": 0}]
+    assert _source_specs(["a", {"path": "b", "frames": 10, "skip": 250},
+                          {"path": "c"}], "all") == [
+        {"path": "a", "frames": "all", "skip": 0},
+        {"path": "b", "frames": 10, "skip": 250},
+        {"path": "c", "frames": "all", "skip": 0},
+    ]
+    for bad, msg in [
+        ({"path": "b", "stride": 10}, "unknown key"),
+        ({"frames": 10}, "'path' is required"),
+        ({"path": "b", "skip": -1}, "skip must be an integer >= 0"),
+        ({"path": "b", "skip": 2.5}, "skip must be an integer >= 0"),
+        ({"path": "b", "frames": 0}, "dataset.frames must be"),
+        (3, "must be a path or a mapping"),
+    ]:
+        with pytest.raises(ValueError, match=msg):
+            _source_specs(["a", bad])
+
+
+def _mixed_sources(tmp_path):
+    """Relaxation runs (plain path) next to two 'AIMD' runs of 30 steps."""
+    _runs(tmp_path / "relax", n_runs=4)
+    for r in range(2):
+        write_run(tmp_path / "aimd" / f"x{r}" / "00001",
+                  make_frames([("Ge", 6), ("Sn", 2)], n_steps=30, seed=10 + r))
+    return [str(tmp_path / "relax"),
+            {"path": str(tmp_path / "aimd" / "x0"), "frames": 10, "skip": 5},
+            {"path": str(tmp_path / "aimd" / "x1"), "frames": 10, "skip": 5}]
+
+
+def test_mixed_plain_and_mapping_sources(tmp_path):
+    """Plain sources keep every step (global frames all); each AIMD run
+    keeps steps 6, 16, 26 and its last, 30, with the true step numbers;
+    cross_check against OUTCAR passes on the full runs."""
+    srcs = _mixed_sources(tmp_path)
+    res = build_training_set(srcs, output_dir=str(tmp_path / "out"),
+                             stress_frames="all")
+    assert len(res["runs"]) == 6
+    steps = {}
+    for r in _manifest(tmp_path):
+        steps.setdefault(r["run"], []).append(int(r["step"]))
+    for run, st in steps.items():
+        if "aimd" in run:
+            assert st == [6, 16, 26, 30], run
+        else:
+            assert st == list(range(1, len(st) + 1)) and len(st) in (2, 3)
+    assert res["n_train"] == 2 * 4 + (2 + 3 + 2 + 3)
+
+
+def test_mapping_without_keys_is_the_plain_path(tmp_path):
+    _runs(tmp_path / "runs", n_runs=3)
+    for name, src in (("a", str(tmp_path / "runs")),
+                      ("b", [{"path": str(tmp_path / "runs")}])):
+        build_training_set(src, output_dir=str(tmp_path / name), frames=2,
+                           test_fraction=0.34, seed=1)
+    for f in ("manifest.csv", "train/structures.csv", "test/structures.csv"):
+        assert (tmp_path / "a" / f).read_bytes() == (tmp_path / "b" / f).read_bytes()
+
+
+def test_skipped_aimd_run_stays_whole_in_the_run_split(tmp_path):
+    """One AIMD run is one run of the split: its kept steps are all train
+    or all test, and the run count is the number of run directories."""
+    srcs = _mixed_sources(tmp_path)
+    res = build_training_set(srcs, output_dir=str(tmp_path / "out"),
+                             stress_frames="all", test_fraction=0.5, seed=0,
+                             stratify="none")
+    assert len(res["is_test"]) == 6 and sum(res["is_test"]) == 3
+    by_run = {}
+    for r in _manifest(tmp_path):
+        by_run.setdefault(r["run"], set()).add(r["split"])
+    assert len(by_run) == 6 and all(len(v) == 1 for v in by_run.values())
+
+
+def test_skip_keeps_v_first_at_the_true_first_step(tmp_path):
+    """dV is measured from the run's step 1 even when it is skipped: steps
+    2-4 at +5 % stay above 0.02 and lose their S rows."""
+    write_run(tmp_path / "runs" / "00001", _scaled_run([0.0, 0.05, 0.05, 0.05], 1))
+    res = build_training_set([{"path": str(tmp_path / "runs"), "skip": 1}],
+                             output_dir=str(tmp_path / "out"))
+    assert res["n_train"] == 3 and res["n_stress_dropped"] == 3
+    assert [int(r["step"]) for r in _manifest(tmp_path)] == [2, 3, 4]
+
+
+def test_dataset_cli_reads_mapping_sources(tmp_path, capsys):
+    srcs = _mixed_sources(tmp_path)
+    cfg = {"dataset": {"sources": srcs, "output_dir": str(tmp_path / "out"),
+                       "stress_frames": "all"}}
+    p = tmp_path / "dataset.yaml"
+    p.write_text(yaml.safe_dump(cfg))
+    assert cmd_dataset(_ns(p)) == 0
+    out = capsys.readouterr().out
+    assert "Runs        : 6" in out and "frames 10, skip 5" in out
+    cfg["dataset"]["sources"][1]["skip"] = 30
+    p.write_text(yaml.safe_dump(cfg))
+    assert cmd_dataset(_ns(p)) == 1
+    assert "skip 30 leaves no ionic step" in capsys.readouterr().out

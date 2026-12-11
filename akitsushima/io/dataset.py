@@ -130,6 +130,70 @@ def _find_runs(sources: list[str], filename: str) -> list[str]:
     return runs
 
 
+_SOURCE_KEYS = ("path", "frames", "skip")
+
+
+def _source_specs(sources, frames="all") -> list[dict]:
+    """``dataset.sources`` -> [{"path", "frames", "skip"}] (ADR-0081).
+
+    An entry is a path (the global ``frames``, skip 0, as before) or a
+    mapping ``{path, frames, skip}``: ``frames`` overrides the global one
+    for every run of that source; ``skip`` (default 0) drops each run's
+    first ``skip`` ionic steps before ``frames`` is applied."""
+    if isinstance(sources, (str, dict)):
+        sources = [sources]
+    specs = []
+    for n, src in enumerate(sources, start=1):
+        if isinstance(src, str):
+            spec = {"path": src, "frames": frames, "skip": 0}
+        elif isinstance(src, dict):
+            bad = sorted(set(src) - set(_SOURCE_KEYS))
+            if bad:
+                raise ValueError(
+                    f"dataset.sources entry {n}: unknown key(s) {bad} "
+                    f"(allowed: {', '.join(_SOURCE_KEYS)})."
+                )
+            if not isinstance(src.get("path"), str) or not src["path"]:
+                raise ValueError(f"dataset.sources entry {n}: 'path' is required.")
+            skip = src.get("skip", 0)
+            if isinstance(skip, bool) or not isinstance(skip, int) or skip < 0:
+                raise ValueError(
+                    f"dataset.sources entry {n}: skip must be an integer >= 0 "
+                    f"(ionic steps), got {skip!r}."
+                )
+            spec = {"path": src["path"], "frames": src.get("frames", frames),
+                    "skip": skip}
+        else:
+            raise ValueError(
+                f"dataset.sources entry {n} must be a path or a mapping "
+                f"{{path, frames, skip}}, got {src!r}."
+            )
+        _select([None], spec["frames"])  # the frames error, before any reading
+        specs.append(spec)
+    return specs
+
+
+def _find_source_runs(specs: list[dict], filename: str) -> tuple[list, list]:
+    """The runs of every source in order (as :func:`_find_runs` of all the
+    paths) and, for each run, the spec of its source."""
+    runs, of = [], []
+    for spec in specs:
+        r = _find_runs([spec["path"]], filename)
+        runs += r
+        of += [spec] * len(r)
+    return runs, of
+
+
+def _select_run(run: str, frames: list, mode, skip: int) -> list[int]:
+    """Indices of the kept frames: the first ``skip`` dropped, then
+    ``mode`` applied to the rest (a stride counts from step skip + 1)."""
+    if skip >= len(frames):
+        raise ValueError(
+            f"{run}: skip {skip} leaves no ionic step ({len(frames)} in the run)."
+        )
+    return [skip + k for k in _select(frames[skip:], mode)]
+
+
 def _select(frames: list, mode) -> list[int]:
     n = len(frames)
     if mode == "all":
@@ -348,7 +412,14 @@ def build_training_set(sources, output_dir="./training_set", reader="vasprun",
     """Write a fit-layout training set from VASP runs; return a summary.
 
     sources : a run directory (holding vasprun.xml / OUTCAR) or a directory
-        of run sub-directories, or a list of those.
+        of run sub-directories, or a list of those.  An entry may also be a
+        mapping ``{path, frames, skip}`` (ADR-0081): ``frames`` overrides
+        the global one for that source's runs, ``skip`` (default 0) drops
+        the first ``skip`` ionic steps of each of its runs before
+        ``frames`` is applied (e.g. AIMD equilibration).  The manifest
+        keeps the true step numbers; ``stress_frames`` measures dV from
+        the run's first step, skipped or not; ``cross_check`` compares
+        every step.
     reader : "vasprun" | "outcar" (the other file cross-checks it when
         ``cross_check``, within OUTCAR's printed precision) | "extxyz"
         (ADR-0034: each source file, or each ``*.xyz`` / ``*.extxyz`` of a
@@ -357,7 +428,8 @@ def build_training_set(sources, output_dir="./training_set", reader="vasprun",
     extxyz_keys : {"energy", "forces", "stress"} -> the extxyz key names
         (default ASE's; stress in ASE's sign, or a ``virial``).
     energy : "wo_entropy" | "free" | "sigma0".
-    frames : "all" | "last" | "first_last" | a positive stride.
+    frames : "all" | "last" | "first_last" | a positive stride (the last
+        step is always kept with a stride), for sources without their own.
     isolated_atom_energy : {species: eV or path}; subtracted per atom when
         given.  A path (a run directory or its OUTCAR) gives the energy of
         that run's last step, read with ``energy`` (ADR-0026).
@@ -393,15 +465,15 @@ def build_training_set(sources, output_dir="./training_set", reader="vasprun",
     if not sources:
         raise ValueError("dataset.sources is required (VASP run directories).")
     max_dv = _stress_limit(stress_frames)
-    sources = [sources] if isinstance(sources, str) else list(sources)
+    specs = _source_specs(sources, frames)
     e_atom = _resolve_isolated_atoms(isolated_atom_energy, energy)
     fname, read = _READERS[reader]
-    runs = _find_runs(sources, fname)
+    runs, run_specs = _find_source_runs(specs, fname)
 
     comps, run_items = [], []
     n_dropped = n_varcell = 0
     ekey = "energy" if reader == "extxyz" else _ENERGY_KEYS[energy]
-    for run in runs:
+    for run, spec in zip(runs, run_specs):
         if reader == "extxyz":
             fr = _read_extxyz_run(run, extxyz_keys)
         else:
@@ -424,7 +496,9 @@ def build_training_set(sources, output_dir="./training_set", reader="vasprun",
         ]
         dv = [abs(abs(np.linalg.det(np.asarray(f["lattice"], float))) - v0) / v0 for f in fr]
         n_varcell += any(moved)
-        for k in _select(fr, frames):
+        # V_first is the run's own first step, skipped or not: VASP keeps the
+        # plane-wave basis of that cell for the whole run (ADR-0081)
+        for k in _select_run(run, fr, spec["frames"], spec["skip"]):
             f = fr[k]
             drop = (reader != "extxyz" and moved[k] and f["stress"] is not None
                     and dv[k] > max_dv)
