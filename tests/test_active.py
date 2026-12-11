@@ -413,6 +413,9 @@ def test_active_vasp_inputs_wait_then_read(sw_case, tmp_path):
         items["000"]["status"] == "ok" and abs(items["000"]["energy"] + 4.1 * 64) < 1e-9
     )
     assert items["001"]["status"] == "dropped" and "NELM" in items["001"]["error"]
+    for it in items.values():  # the k-sampling written is recorded (ADR-0080)
+        assert it["kpoints"]["scheme"] == "gamma"
+        assert it["kpoints"]["density"] == 44.0 and len(it["kpoints"]["mesh"]) == 3
     train = [r for r in rows if r.get("stage") == "train"][0]
     assert train["summary"]["n_added"] == 1
 
@@ -507,3 +510,89 @@ def test_select_distance_guard_excludes_frames(sw_case, tmp_path):
                                                         [1.0, 1.0, 1.0]]),
                                  "atom_types": ["Si", "Si"]}])
     assert abs(ref - np.sqrt(3)) < 1e-9 and abs(g - 0.75 * np.sqrt(3)) < 1e-9
+
+
+# ------------------------------------------------- KPOINTS scheme (ADR-0080)
+def _gesn_lab(tmp_path, kpoints):
+    (tmp_path / "INCAR").write_text("ENCUT = 500\n")
+    lab = {"incar": str(tmp_path / "INCAR"),
+           "potcar": {"Ge": "/x/Ge_d/POTCAR", "Sn": "/x/Sn_d/POTCAR"}}
+    lab.update(kpoints)
+    lab["kpoints"] = A._kpoints_config(lab)
+    return lab
+
+
+def _gesn_cell(lengths, n):
+    lat = np.diag(lengths)
+    rng = np.random.default_rng(0)
+    pos = rng.random((n, 3)) @ lat
+    types = ["Ge"] * (n - n // 8) + ["Sn"] * (n // 8)
+    return {"lattice": lat, "positions": pos, "atom_types": types}
+
+
+@pytest.mark.parametrize("a", [11.5, 11.65, 11.8])
+def test_monkhorst_pack_kpoints_of_64_atom_gesn_cell(tmp_path, a):
+    """K = 45 A on the ~11.5-11.8 A cubic 64-atom GeSn cells of the
+    training set: 45 / 11.8 = 3.81 and 45 / 11.5 = 3.91, so 4 4 4, in the
+    training set's 5-line Monkhorst-Pack file."""
+    lab = _gesn_lab(tmp_path, {"kpoints": {"scheme": "monkhorst_pack",
+                                           "density": 45.0}})
+    d = tmp_path / "run"
+    A._write_vasp_dir(str(d), _gesn_cell([a, a, a], 64), lab)
+    assert (d / "KPOINTS").read_text() == (
+        "automatic mesh\n0\nMonkhorst-Pack\n 4  4  4\n 0  0  0\n"
+    )
+
+
+def test_monkhorst_pack_kpoints_of_16_atom_gesn_cell(tmp_path):
+    """The 11.86 x 6.03 x 5.98 A 16-atom cells: 45 / 11.86 = 3.79 -> 4,
+    45 / 6.03 = 7.46 -> 8, 45 / 5.98 = 7.53 -> 8: the training set's 4 8 8."""
+    lab = _gesn_lab(tmp_path, {"kpoints": {"scheme": "Monkhorst-Pack",
+                                           "density": 45}})
+    assert lab["kpoints"]["scheme"] == "monkhorst_pack"
+    d = tmp_path / "run"
+    A._write_vasp_dir(str(d), _gesn_cell([11.86, 6.03, 5.98], 16), lab)
+    assert (d / "KPOINTS").read_text() == (
+        "automatic mesh\n0\nMonkhorst-Pack\n 4  8  8\n 0  0  0\n"
+    )
+    # the POSCAR's species order is the order of make_potcar.sh
+    sh = (d / "make_potcar.sh").read_text()
+    assert sh.index("Ge_d") < sh.index("Sn_d")
+    assert ak.parse_poscar(str(d / "POSCAR"))["atom_types"][-1] == "Sn"
+
+
+@pytest.mark.parametrize("spelling", [
+    {"kpoint_density": 44.0},
+    {"kpoints": {"density": 44.0}},
+    {"kpoints": {"scheme": "gamma", "density": 44.0}},
+])
+def test_gamma_kpoints_byte_identical_to_adr_0037(tmp_path, spelling):
+    """The old spelling and scheme gamma write the KPOINTS of 0.4.0a31 and
+    earlier, byte for byte (literal of that version's output)."""
+    lab = _gesn_lab(tmp_path, spelling)
+    assert lab["kpoints"] == {"scheme": "gamma", "density": 44.0}
+    d = tmp_path / "run"
+    A._write_vasp_dir(str(d), _gesn_cell([11.86, 6.03, 5.98], 16), lab)
+    assert (d / "KPOINTS").read_bytes() == (
+        b"auto (k_i = ceil(44.0 / L_i))\n0\nGamma\n 4 8 8\n 0 0 0\n"
+    )
+    # an integer density is printed as written, as before
+    lab = _gesn_lab(tmp_path, {"kpoint_density": 45})
+    A._write_vasp_dir(str(tmp_path / "run45"), _gesn_cell([11.8] * 3, 64), lab)
+    assert (tmp_path / "run45" / "KPOINTS").read_bytes() == (
+        b"auto (k_i = ceil(45 / L_i))\n0\nGamma\n 4 4 4\n 0 0 0\n"
+    )
+
+
+@pytest.mark.parametrize("lab, msg", [
+    ({"kpoint_density": 45.0, "kpoints": {"density": 45.0}}, "not both"),
+    ({}, "required"),
+    ({"kpoints": {"scheme": "mp", "density": 45.0}}, "scheme must be"),
+    ({"kpoints": {"scheme": "gamma"}}, "positive number"),
+    ({"kpoints": {"density": -1.0}}, "positive number"),
+    ({"kpoints": {"density": 45.0, "shift": [0, 0, 0]}}, "unknown key"),
+    ({"kpoints": 45.0}, "mapping"),
+])
+def test_kpoints_config_errors(lab, msg):
+    with pytest.raises(A.ActiveConfigError, match=msg):
+        A._kpoints_config(lab)

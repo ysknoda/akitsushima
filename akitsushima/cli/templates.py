@@ -1747,7 +1747,10 @@ active:
     mode: vasp_inputs             # vasp_inputs | external
     incar: INCAR                  # template, copied into every directory
     potcar: {Ge: /path/to/potpaw/Ge_d/POTCAR, Sn: /path/to/potpaw/Sn_d/POTCAR}
-    kpoint_density: 44.0          # A: k_i = ceil(K / L_i), Gamma-centred
+    kpoints:                      # ADR-0080; k_i = ceil(density / L_i)
+      scheme: gamma               # gamma | monkhorst_pack (match the training
+      density: 44.0               #   set's VASP runs exactly); A
+    # kpoint_density: 44.0        # older spelling of {scheme: gamma, density}
     energy: wo_entropy            # wo_entropy | free | sigma0
     # isolated_atom_energy: {Ge: -0.78, Sn: -0.65}   # eV, as in dataset
     # mode: external              # ADR-0011, e.g. a reference potential:

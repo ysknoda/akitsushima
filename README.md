@@ -323,6 +323,11 @@
 > atom-centred ELM / QELM / NN.  Absent, the split is unchanged.  The log
 > and mlip_summary.json report the runs and structures on each side.
 >
+> 0.4.0a32 (ADR-0080): `active.label.kpoints: {scheme: monkhorst_pack,
+> density: K}` writes a Monkhorst-Pack KPOINTS (same `ceil(K / L_i)` mesh)
+> so new labels match a training set computed that way.  The default
+> (gamma, or the older `kpoint_density`) is byte-identical to before.
+>
 > 0.4.0a30 (ADR-0077 a4, stopped): `symmetry.local.ClassLibrary` --
 > local-symmetry classes across structures (`add`, `classify`,
 > `covers`).  As an active-learning filter it failed the offline replay
@@ -1552,7 +1557,12 @@ commented input.
   never labelled.
 - **label**: `mode: vasp_inputs` writes POSCAR / INCAR / KPOINTS /
   `make_potcar.sh` per structure and exits with code 2; run VASP and
-  rerun the command to read `vasprun.xml`.  `mode: external` runs an
+  rerun the command to read `vasprun.xml`.  KPOINTS uses
+  `k_i = ceil(K / L_i)`, Gamma-centred by default;
+  `kpoints: {scheme: monkhorst_pack, density: 45.0}` writes a
+  Monkhorst-Pack file instead, to reproduce a training set computed that
+  way (ADR-0080; `kpoint_density: K` is the older spelling of the gamma
+  scheme).  `mode: external` runs an
   ADR-0011 external potential for each structure.
 - **train**: the ensemble is refitted on the start data plus every label
   so far; added structures stay out of the validation split.
