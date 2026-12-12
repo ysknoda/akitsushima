@@ -29,7 +29,9 @@ label
     ``mode: external``: an ADR-0011 ``type: external`` potential section
     run for each selected structure (``n_jobs`` at a time).
     ``mode: vasp_inputs``: one VASP directory per structure (POSCAR, the
-    INCAR template, a Gamma KPOINTS with k_i = ceil(K / L_i), and
+    INCAR template, a KPOINTS with k_i = ceil(K / L_i), Gamma-centred
+    or, with ``kpoints: {scheme: monkhorst_pack}``, Monkhorst-Pack as in
+    an existing training set (ADR-0080), and
     ``make_potcar.sh`` that concatenates the given POTCAR paths -- the
     POTCARs are referenced, never copied); the command stops, and the next
     run reads ``vasprun.xml``.  A structure that fails (no output, SCF not
@@ -102,8 +104,11 @@ _LABEL_KEYS = {
     "incar",
     "potcar",
     "kpoint_density",
+    "kpoints",
     "energy",
 }
+_KPOINTS_KEYS = {"scheme", "density"}
+_KPOINTS_SCHEMES = ("gamma", "monkhorst_pack")
 _CONVERGE_KEYS = {"accurate_fraction"}
 _ENERGY_KEYS = {
     "wo_entropy": "energy_wo_entropy",
@@ -242,11 +247,12 @@ def _load_config(config, base_dir):
             )
         lab["potential"] = pot
     elif mode == "vasp_inputs":
-        for k in ("incar", "potcar", "kpoint_density"):
+        for k in ("incar", "potcar"):
             if not lab.get(k):
                 raise ActiveConfigError(
                     f"active.label.{k} is required for vasp_inputs."
                 )
+        lab["kpoints"] = _kpoints_config(lab)
         lab["incar"] = _abs(lab["incar"], base_dir)
         lab["potcar"] = {el: _abs(p, base_dir) for el, p in lab["potcar"].items()}
         energy = str(lab.get("energy", "wo_entropy")).lower()
@@ -264,6 +270,66 @@ def _load_config(config, base_dir):
     cfg.setdefault("verbose", True)
     cfg["output_dir"] = _abs(cfg.get("output_dir", "./active_output"), base_dir)
     return cfg
+
+
+def _kpoints_config(lab):
+    """``active.label.kpoints`` = {scheme, density} (ADR-0080).  The older
+    spelling ``kpoint_density: K`` is ``{scheme: gamma, density: K}``.  The
+    density is kept as written (not cast), so the Gamma KPOINTS header is
+    the same text as before the option existed."""
+    kp = lab.get("kpoints")
+    old = lab.get("kpoint_density")
+    if kp is not None and old is not None:
+        raise ActiveConfigError(
+            "active.label: give kpoints or kpoint_density (the older "
+            "spelling of kpoints.density with scheme gamma), not both."
+        )
+    if kp is None:
+        if not old:
+            raise ActiveConfigError(
+                "active.label.kpoints (or kpoint_density) is required for "
+                "vasp_inputs."
+            )
+        kp = {"scheme": "gamma", "density": old}
+    if not isinstance(kp, dict):
+        raise ActiveConfigError(
+            "active.label.kpoints must be a mapping {scheme, density}."
+        )
+    _unknown("label.kpoints", kp, _KPOINTS_KEYS)
+    scheme = str(kp.get("scheme", "gamma")).lower().replace("-", "_")
+    if scheme not in _KPOINTS_SCHEMES:
+        raise ActiveConfigError(
+            f"active.label.kpoints.scheme must be one of {list(_KPOINTS_SCHEMES)}."
+        )
+    density = kp.get("density")
+    try:
+        ok = density is not None and not isinstance(density, bool) and (
+            float(density) > 0
+        )
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise ActiveConfigError(
+            "active.label.kpoints.density must be a positive number (A)."
+        )
+    return {"scheme": scheme, "density": density}
+
+
+def _kpoints_text(lattice, kp):
+    """KPOINTS of the label stage: k_i = ceil(K / L_i) with L_i the
+    lattice-vector lengths.  ``gamma``: the format of ADR-0037 (unchanged
+    byte for byte).  ``monkhorst_pack``: the 5-line automatic-mesh file of
+    the GeSn training set (ADR-0080), unshifted."""
+    k = _kmesh(lattice, kp["density"])
+    if kp["scheme"] == "monkhorst_pack":
+        return (
+            f"automatic mesh\n0\nMonkhorst-Pack\n {k[0]}  {k[1]}  {k[2]}\n"
+            " 0  0  0\n"
+        )
+    return (
+        f"auto (k_i = ceil({kp['density']} / L_i))\n0\nGamma\n"
+        f" {k[0]} {k[1]} {k[2]}\n 0 0 0\n"
+    )
 
 
 def _terms(b_cfg):
@@ -732,12 +798,8 @@ def _write_vasp_dir(d, st, lab):
         title="active learning",
     )
     shutil.copyfile(lab["incar"], os.path.join(d, "INCAR"))
-    k = _kmesh(st["lattice"], lab["kpoint_density"])
     with open(os.path.join(d, "KPOINTS"), "w") as fh:
-        fh.write(
-            f"auto (k_i = ceil({lab['kpoint_density']} / L_i))\n0\nGamma\n"
-            f" {k[0]} {k[1]} {k[2]}\n 0 0 0\n"
-        )
+        fh.write(_kpoints_text(st["lattice"], lab["kpoints"]))
     order = list(dict.fromkeys(st["atom_types"]))
     missing = [el for el in order if el not in lab["potcar"]]
     if missing:
@@ -785,8 +847,18 @@ def _read_vasp(d, lab):
 
 
 def _store_label(cfg, led, r, ldir, m, st, res, err):
+    extra = {}
+    if cfg["label"]["mode"] == "vasp_inputs":  # the k-sampling written (ADR-0080)
+        kp = cfg["label"]["kpoints"]
+        extra["kpoints"] = {
+            "scheme": kp["scheme"],
+            "density": kp["density"],
+            "mesh": _kmesh(st["lattice"], kp["density"]),
+        }
     if res is None:
-        led.add(round=r, stage="label_item", item=m, status="dropped", error=err)
+        led.add(
+            round=r, stage="label_item", item=m, status="dropped", error=err, **extra
+        )
         _say(cfg, f"  round {r}: structure {m} dropped: {err}")
         return
     if "lattice" in res:
@@ -808,6 +880,7 @@ def _store_label(cfg, led, r, ldir, m, st, res, err):
         status="ok",
         energy=res["energy"],
         n_atoms=len(st["atom_types"]),
+        **extra,
     )
 
 

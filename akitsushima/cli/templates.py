@@ -1667,13 +1667,18 @@ _YAML_DATASET_DEFAULT = """\
 dataset:
   sources:                  # a run directory, or a parent whose sub-directories are runs
     - ./vasp_runs
+    # an entry may also be a mapping (ADR-0081): its own frames, and skip =
+    # ionic steps dropped from the start of each of its runs before frames
+    # (e.g. AIMD equilibration); manifest steps stay the true step numbers
+    # - {path: ./aimd_runs, frames: 10, skip: 250}
   reader:      vasprun      # vasprun (vasprun.xml) | outcar (OUTCAR) | extxyz
   #                         # extxyz (ADR-0034): each file is one run; labels
   #                         # energy / forces / stress (ASE sign), renamed by
   # extxyz_keys: {energy: energy, forces: forces, stress: stress}
   cross_check: true         # also read the other file; stop if any step disagrees
   energy:      wo_entropy   # wo_entropy | free | sigma0
-  frames:      all          # all | last | first_last | <stride>
+  frames:      all          # all | last | first_last | <stride> (keeps the last
+                            # step too); for sources without their own frames
   stress_frames: 0.02        # no S rows for frames with |V - V_first|/V_first above
                              # this: ISIF 3 keeps the first cell's plane-wave basis,
                              # a Pulay stress ~5 GPa x dV/V on GeSn at ENCUT 500
@@ -1747,7 +1752,10 @@ active:
     mode: vasp_inputs             # vasp_inputs | external
     incar: INCAR                  # template, copied into every directory
     potcar: {Ge: /path/to/potpaw/Ge_d/POTCAR, Sn: /path/to/potpaw/Sn_d/POTCAR}
-    kpoint_density: 44.0          # A: k_i = ceil(K / L_i), Gamma-centred
+    kpoints:                      # ADR-0080; k_i = ceil(density / L_i)
+      scheme: gamma               # gamma | monkhorst_pack (match the training
+      density: 44.0               #   set's VASP runs exactly); A
+    # kpoint_density: 44.0        # older spelling of {scheme: gamma, density}
     energy: wo_entropy            # wo_entropy | free | sigma0
     # isolated_atom_energy: {Ge: -0.78, Sn: -0.65}   # eV, as in dataset
     # mode: external              # ADR-0011, e.g. a reference potential:

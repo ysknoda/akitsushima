@@ -7,7 +7,13 @@ the YAML and prints.
 import os
 import time as _time
 
-from ..io.dataset import _ENERGY_KEYS, _READERS, _find_runs, build_training_set
+from ..io.dataset import (
+    _ENERGY_KEYS,
+    _READERS,
+    _find_source_runs,
+    _source_specs,
+    build_training_set,
+)
 from .common import _check_yaml, _print_header, _print_results_header
 
 __all__ = ["cmd_dataset"]
@@ -38,7 +44,7 @@ def cmd_dataset(args) -> int:
     if not sources:
         print("ERROR: dataset.sources is required (VASP run directories).")
         return 1
-    sources = [sources] if isinstance(sources, str) else list(sources)
+    sources = [sources] if isinstance(sources, (str, dict)) else list(sources)
     cross = bool(sec.get("cross_check", True)) and reader != "extxyz"
     # a number (eV) or the path of the isolated-atom VASP run (ADR-0026)
     e_atom = {
@@ -51,8 +57,9 @@ def cmd_dataset(args) -> int:
 
     fname, _ = _READERS[reader]
     try:
-        runs = _find_runs(sources, fname)
-    except FileNotFoundError as exc:
+        specs = _source_specs(sources, sec.get("frames", "all"))
+        runs, _ = _find_source_runs(specs, fname)
+    except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}")
         return 1
 
@@ -66,6 +73,9 @@ def cmd_dataset(args) -> int:
         f"{'  minus isolated atoms ' + str(e_atom) if e_atom else '  (raw DFT, eV/atom)'}"
     )
     print(f"  Frames      : {sec.get('frames', 'all')}")
+    for sp in specs:  # per-source frames / skip (ADR-0081)
+        if sp["frames"] != sec.get("frames", "all") or sp["skip"]:
+            print(f"    {sp['path']}: frames {sp['frames']}, skip {sp['skip']}")
     print(f"  Stress      : stress_frames {sec.get('stress_frames', 0.02)}")
 
     try:
